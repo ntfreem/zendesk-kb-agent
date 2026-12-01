@@ -45,6 +45,14 @@ Read /app/memory/product/requirements.md and build it. The requirements describe
 - **Debug output:** prompts, summary input, KB query with per-part scores, full history, tokens and timings.
 - Runs are logged without storing API keys. The offline pipeline test is `backend/tests/test_pipeline_offline.py`.
 
+## Round 2 (2026-12-01)
+- **Optional Docker:** `backend/Dockerfile` (bakes in the embedding model, `FASTEMBED_CACHE`), `/app/docker-compose.yml` (agent, plus an optional ParadeDB under `--profile local-db`) and `.dockerignore`. The agent still runs without Docker.
+- **Test mode:** `dry_run` runs the full analysis but writes nothing to the database, including on errors. The UI has a "Test mode" switch.
+- **Warnings:** codes bm25_fallback, vector_unavailable/loading, partial_embeddings, empty_kb, sample_data, local_database and no_env_api_key. They appear in analyze, kb/search and health, and in UI banners.
+- **Provenance:** for each Anthropic call, the model and request ID the API returned, plus the database host and name.
+- **ID check:** `guard.py` is a code check that finds identifiers the customer supplied. If the draft asks for one, it is redrafted once with feedback, and any sentence still asking is removed. The result is reported in `solution.id_check`.
+- The database connection retries lazily if Postgres was down at startup. The CLI shows a clear error when there is no TTY or DATABASE_URL.
+
 ## Backlog
 - P0: The user adds `ANTHROPIC_API_KEY` and validates real LLM output on the NIGHT/ADA sample.
 - P1: Connect the user's ParadeDB via `DATABASE_URL`, and add a BridgeBot client snippet to discord-pro.

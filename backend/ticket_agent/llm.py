@@ -26,6 +26,7 @@ class Claude:
             raise LLMError("No Anthropic API key: set ANTHROPIC_API_KEY or pass api_key in the request")
         self.client = AsyncAnthropic(api_key=api_key)
         self.max_tokens = max_tokens
+        self.calls: list[dict] = []  # provenance: what the Anthropic API actually answered with
 
     async def complete(self, model: str, system: str, user: str, schema: dict | None = None) -> dict:
         request = dict(model=model, max_tokens=self.max_tokens, system=system,
@@ -50,6 +51,7 @@ class Claude:
         text = "".join(b.text for b in response.content if b.type == "text").strip()
         if not text:
             raise LLMError(f"{model} returned no text (stop_reason: {response.stop_reason})")
+        self.calls.append({"requested_model": model, "response_model": response.model, "request_id": response.id})
         usage = {"input_tokens": getattr(response.usage, "input_tokens", 0) or 0,
                  "output_tokens": getattr(response.usage, "output_tokens", 0) or 0}
         return {"text": text, "data": _parse_json(text) if schema else None,

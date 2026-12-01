@@ -31,6 +31,31 @@ python -m ticket_agent serve --port 8001
 - `python -m ticket_agent analyze request.json` analyzes one request from the command line.
 - `python -m ticket_agent seed-demo` loads the sample KB into instance `demo`.
 
+## Docker (optional)
+The agent doesn't need Docker. If you prefer it, use `backend/Dockerfile` with `docker-compose.yml` at the repo root:
+```bash
+DATABASE_URL=postgresql://user:pass@host:5432/db ANTHROPIC_API_KEY=sk-ant-... docker compose up --build
+# or a throwaway local ParadeDB with the sample KB:
+docker compose --profile local-db up --build && docker compose exec agent python -m ticket_agent seed-demo
+```
+
+## Test mode, warnings and the ID check
+- **Test mode:** `"dry_run": true` runs the full analysis, including the real KB query and real Claude calls, but writes nothing. No `ticket_agent_runs` row is created, and the agent never writes to Zendesk. The response has `"saved": false`.
+- **Warnings:** `warnings` appear in `/api/analyze`, `/api/kb/search` and `/api/health?instance_id=...`. Each one is a `{code, message}` pair, with these codes:
+  - `bm25_fallback`: ParadeDB BM25 is not available, so full-text ranking is used instead.
+  - `vector_unavailable` or `vector_loading`.
+  - `partial_embeddings`.
+  - `empty_kb`.
+  - `sample_data`: the instance contains the built-in sample KB.
+  - `local_database`.
+  - `no_env_api_key`.
+- **Provenance:** `provenance.llm.calls` lists the model and request ID that the Anthropic API returned for every call. There are no stand-in responses. `provenance.database` shows the host and database name (never the password), the BM25 mode and the vector status.
+- **ID check:** this is enforced in code (`guard.py`), not only in the prompt. It collects the identifiers the customer supplied:
+  - Transaction hashes, addresses, emails and order numbers found in customer comments.
+  - The account's `provided_by_customer` items.
+
+  If the draft asks for any of them, it is regenerated once with the offending sentences quoted. Any sentence still asking is removed. The result is reported in `solution.id_check` and `debug.draft_prompt.id_check`.
+
 ## API (no authentication yet)
 `POST /api/analyze`
 ```json

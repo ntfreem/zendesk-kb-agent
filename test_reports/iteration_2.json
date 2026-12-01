@@ -1,0 +1,41 @@
+{
+  "summary": "Round 2 testing: warnings/provenance, dry_run, guard, Docker files, CLI non-TTY, UI banners and switch, plus regression. Backend: 32/32 pytest pass (9 new round-2 API tests, 16 regression tests from iteration 1, 7 guard unit tests). The offline pipeline test passes: 3 chunked passes, guard retried and passed, warnings bm25_fallback/sample_data/local_database, stand_in false, dry run not saved, empty KB gives Needs agent review, 12 calls. /api/health?instance_id=demo returns bm25_fallback, sample_data, local_database and no_env_api_key, plus database_info (localhost/bridgebot_kb). Without instance_id there is no sample_data or empty_kb. With nonexistent there is empty_kb. A blank instance_id is treated as none. /api/kb/search returns warnings and database, and empty_kb for an unknown instance. A dry_run that fails (424 no key, or 422 unsupported model) writes no row. Without dry_run, one error row is written with dry_run=false. dry_run='maybe' -> 422. All 5 guard cases from the brief behave as specified. CLI with stdin not a TTY does not block. UI: instance-warnings-banner shows the 4 warning-* items for demo, 'nothing' switches to warning-empty_kb, the dry-run-switch toggles unchecked->checked, a dry run with no key shows analysis-error-alert and the runs count stays 0 -> 0 (Run history shows runs-empty), the header health-warnings pill shows, and the KB search tester shows kb-search-warnings (and empty_kb for 'nothing'). Regression: samples, thread preview (Thread (2) with refs and roles), KB counts, entries table (8 rows), group filter, empty state and runs page all work. Not tested: real Claude result rendering, the dry-run-notice and provenance-strip on a successful run (both need a key), and the docker build (no Docker here).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "guard.violations (_ALREADY regex)", "issue": "`in \\[?c\\w+\\]?` is meant to match comment refs like 'in c106' but matches any 'in c…' word. So 'Could you please provide the transaction hash in case it changed?' is NOT flagged. Anchor it to refs, e.g. r\"\\bin \\[?c\\d+\\]?\"."},
+      {"endpoint": "guard.violations (_ASK coverage)", "issue": "Missed asks: 'Kindly share your transaction ID.', 'We need the transaction hash from you.' and \"Please share the tx hash with us, if you haven't already.\" (the word 'already' exempts it). Consider adding 'share your/kindly share/need … from you', and only exempt 'already' when it is not negated."},
+      {"endpoint": "guard.strip_violations", "issue": "'Please confirm the transaction ID on the explorer.' counts as an ask and gets stripped whole. If the draft has steps aimed at the agent, a legitimate verification step can disappear. Decide whether the draft is customer-facing and narrow 'please confirm' to match."},
+      {"endpoint": "CLI (python -m ticket_agent analyze/serve without DATABASE_URL and no TTY)", "issue": "It doesn't block, which is correct, but it crashes with a raw KeyError: 'DATABASE_URL' traceback from AgentConfig.from_env. Print a clear error message and exit 2 instead."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "KB page entries table", "issue": "Once, out of 4 visits: after Operator dry-run -> nav-kb -> search, the table showed 'No entries for this instance' while counts showed 8 entries. I couldn't reproduce it (3 later direct and SPA navigations showed 8 rows). The kbEntries .catch(() => setEntries([])) hides any request error behind the empty state. Show an error (toast) instead.", "affected_selectors": ["[data-testid='kb-entries-empty']", "[data-testid='kb-entries-table']"]}
+    ],
+    "design_issues": [
+      {"screen": "Header vs Operator", "issues": ["The header health-warnings pill says '3 warnings' (global /health with no instance) while the Operator banner says '... · 4' for demo (adds sample_data). This can confuse operators. Pass the instance_id to the header health call or label the pill 'server warnings'."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_round2_api.py", "/app/backend/tests/test_guard_unit.py", "/app/backend/tests/test_ticket_agent_api.py", "/app/backend/tests/test_pipeline_offline.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "Fix the _ALREADY regex so 'in case'/'in contact' don't exempt an ask (anchor it to c\\d+ refs)",
+    "Optional: widen _ASK (kindly share, share your, need X from you) and handle negated 'already'",
+    "CLI: show a friendly error when DATABASE_URL is missing and there is no TTY, instead of a KeyError traceback",
+    "KB page: show an error when kb/entries fails instead of silently showing the empty state",
+    "Make the header warning count consistent with the instance banner, or label the difference"
+  ],
+  "critical_code_review_comments": [
+    "Docker: CMD python -m ticket_agent runs from WORKDIR /srv/backend, so the copied source (not site-packages) is imported and embed_cache_dir resolves to /srv/backend/.cache/fastembed, which matches the baked model. The `ticket-agent` console script would import from site-packages and miss the baked cache. It works today, but only by accident. Set the cache dir from an env var (e.g. FASTEMBED_CACHE) in both places.",
+    "docker-compose: agent has no depends_on paradedb for the local-db profile. The lazy DB reconnect covers this, but a healthcheck would be cleaner. The default DATABASE_URL points at host 'paradedb' even when the profile is off (documented).",
+    "test_ticket_agent_api.py (iteration 1) still leaves 4 TEST rows in ticket_agent_runs per run with no teardown. Add cleanup by id like test_round2_api.py does.",
+    "The review brief asks for 'delete from ticket_agent_runs' with no filter. I didn't run that. I deleted only my own rows, by id."
+  ],
+  "updated_files": ["/app/backend/tests/test_round2_api.py (new)", "/app/backend/tests/test_guard_unit.py (new)"],
+  "success_rate": {"backend": "100% (32/32 + offline pipeline); 4 minor guard/CLI gaps", "frontend": "100% of requested flows; 1 non-reproducible empty entries table"},
+  "seed_data_creation": "None. All ticket_agent_runs rows I created (2 offline, 4 regression, 1 round-2) were deleted by id. The table is at 0 rows, as it was at the start.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "No auth and no Anthropic key. Run the tests with REACT_APP_BACKEND_URL exported: pytest tests/test_round2_api.py tests/test_ticket_agent_api.py tests/test_guard_unit.py -o addopts=''. test_round2_api cleans up its own rows. test_ticket_agent_api leaves 4 rows, so delete them by id. The nav to the runs page uses data-testid run-history-toggle-button (not nav-runs). Still untested: success-path UI (dry-run-notice, provenance-strip, no-warnings-notice) and docker build."
+}

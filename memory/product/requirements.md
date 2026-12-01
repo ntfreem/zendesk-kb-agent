@@ -31,3 +31,10 @@ Existing BridgeBot KB retrieval to preserve/reuse (from user): four groups in pr
 
 ## Edge Cases
 - NIGHT/ADA example: customer reported NIGHT redemption succeeded; a later transfer remained unresolved and thread unclear whether ADA or NIGHT; customer already provided a transaction ID not yet verified. Agent must not reopen redemption, assume the wrong asset, or ask for the transaction ID again.
+
+## Round 2 (user approved: "Yes, all four")
+User: "I don't think the agent is big enough for docker I mean there not so many moving parts but happy if you want to add docker as addition to the Github export"
+1. Docker as an optional addition to the GitHub export (agent still runs without Docker).
+2. A "don't save" test mode: run a full analyze without writing anything to the database (no ticket_agent_runs row). User wants to "test a real KB query without writing to the database or Zendesk".
+3. Clear warnings when running degraded or on sample data (e.g. vector search unavailable, BM25 falling back from ParadeDB to fulltext, demo instance data), visible in UI and API response — user wants to "tell that the agent is using real Claude and my ParadeDB rather than sample data or stand-in responses".
+4. A code check (not prompt-only) so an ID already supplied by the customer is never asked for again in the suggested solution.

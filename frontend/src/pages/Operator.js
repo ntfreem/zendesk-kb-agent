@@ -12,6 +12,7 @@ import { Understanding } from "@/components/Understanding";
 import { SummaryCard, SolutionCard } from "@/components/SummarySolution";
 import { SourcesGrid } from "@/components/SourcesGrid";
 import { DebugTabs } from "@/components/DebugTabs";
+import { WarningsBanner } from "@/components/WarningsBanner";
 
 const STAGES = [
   { label: "Reading the thread in order", icon: Layers },
@@ -54,14 +55,19 @@ export default function Operator({ health }) {
   const [ticketJson, setTicketJson] = useState("");
   const [query, setQuery] = useState("");
   const [s, setS] = useState({ instance_id: "demo", model: "claude-sonnet-5-5", linked: "", chunk_chars: 16000, persona: "", bot_name: "",
-    custom_instructions: "", summary_instructions: "", api_key: sessionStorage.getItem("anthropic_api_key") || "" });
+    custom_instructions: "", summary_instructions: "", dry_run: false, api_key: sessionStorage.getItem("anthropic_api_key") || "" });
   const set = (patch) => setS((p) => ({ ...p, ...patch }));
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [stage, setStage] = useState(0);
 
+  const [instanceWarnings, setInstanceWarnings] = useState([]);
   useEffect(() => { api.samples().then(setSamples).catch(() => {}); }, []);
+  useEffect(() => {
+    const t = setTimeout(() => api.health(s.instance_id.trim()).then((h) => setInstanceWarnings(h.warnings || [])).catch(() => {}), 400);
+    return () => clearTimeout(t);
+  }, [s.instance_id]);
   useEffect(() => { if (health?.default_model) set({ model: health.default_model }); }, [health?.default_model]);
   useEffect(() => { sessionStorage.setItem("anthropic_api_key", s.api_key); }, [s.api_key]);
 
@@ -100,13 +106,13 @@ export default function Operator({ health }) {
     const body = { instance_id: s.instance_id, model: s.model, persona: s.persona, bot_name: s.bot_name,
       custom_instructions: s.custom_instructions, summary_instructions: s.summary_instructions,
       linked_source_ids: s.linked.split(",").map((x) => x.trim()).filter(Boolean),
-      chunk_chars: Number(s.chunk_chars) || undefined, ...(s.api_key ? { api_key: s.api_key } : {}),
+      chunk_chars: Number(s.chunk_chars) || undefined, dry_run: s.dry_run, ...(s.api_key ? { api_key: s.api_key } : {}),
       ...(useQuery ? { query } : { ticket: parsed.ticket }) };
     const t0 = performance.now();
     try {
       const r = await api.analyze(body);
       setResult(r);
-      toast.success(`Analysis completed in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+      toast.success(`Analysis completed in ${((performance.now() - t0) / 1000).toFixed(1)}s${r.saved ? "" : " (not saved)"}`);
     } catch (e) {
       setError(errorText(e));
       toast.error(errorText(e));
@@ -135,9 +141,11 @@ export default function Operator({ health }) {
           </div>
         )}
         {loading && <Stepper stage={stage} />}
+        {!result && instanceWarnings.length > 0 && <WarningsBanner warnings={instanceWarnings} testid="instance-warnings-banner" />}
         {!loading && !result && !error && <Empty onSample={() => samples[0] && loadSample(samples[0])} />}
         {result && (
           <>
+            <WarningsBanner warnings={result.warnings} provenance={result.provenance} dryRun={result.dry_run} saved={result.saved} />
             <div className="grid gap-4 xl:grid-cols-2">
               <SummaryCard summary={result.summary} />
               <SolutionCard solution={result.solution} />

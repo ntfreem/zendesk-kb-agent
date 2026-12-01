@@ -9,10 +9,11 @@ import asyncio
 import getpass
 import json
 import os
+import sys
 
 
 def _ask(name: str, prompt: str, secret: bool) -> None:
-    if not os.environ.get(name):
+    if not os.environ.get(name) and sys.stdin.isatty():
         value = (getpass.getpass if secret else input)(prompt).strip()
         if value:
             os.environ[name] = value
@@ -31,6 +32,8 @@ def main() -> None:
     args = parser.parse_args()
 
     _ask("DATABASE_URL", "PostgreSQL connection string (ParadeDB/pgvector): ", secret=True)
+    if not os.environ.get("DATABASE_URL"):
+        sys.exit("DATABASE_URL is not set. Export it or run interactively to be asked for it.")
     if args.cmd != "seed-demo":
         _ask("ANTHROPIC_API_KEY", "Anthropic API key (leave empty if callers pass api_key): ", secret=True)
 

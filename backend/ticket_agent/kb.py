@@ -421,6 +421,11 @@ class KnowledgeBase:
                 instance_id) if self.vector_ready else 0
         return counts
 
+    async def count_sources(self, instance_id: str, source_ids: list[str]) -> int:
+        async with self.pool.acquire() as conn:
+            return await conn.fetchval("SELECT count(*) FROM knowledge_sources_index "
+                                       "WHERE instance_id = $1 AND id = ANY($2::text[])", instance_id, source_ids)
+
     async def instances(self) -> list[str]:
         async with self.pool.acquire() as conn:
             return [r["instance_id"] for r in await conn.fetch(

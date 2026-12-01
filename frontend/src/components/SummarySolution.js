@@ -39,6 +39,11 @@ export const SolutionCard = ({ solution }) => {
             <ShieldCheck className="h-3 w-3" />Supported by KB evidence
           </div>
           <div className="whitespace-pre-wrap text-sm leading-relaxed text-foreground/90" data-testid="solution-draft-text">{solution.draft}</div>
+          {solution.id_check && (
+            <div className={`mt-3 inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] ${solution.id_check.retried ? "border-amber-500/30 bg-amber-500/10 text-amber-300" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"}`} data-testid="id-check-badge">
+              ID check: {solution.id_check.passed ? "passed" : "failed"}{solution.id_check.retried ? ` · redrafted${solution.id_check.removed ? `, ${solution.id_check.removed} sentence(s) removed` : ""}` : " · never asks for supplied IDs"}
+            </div>
+          )}
           {solution.reason && <p className="mt-3 border-t border-[#202534] pt-2 text-xs text-muted-foreground" data-testid="solution-reason-text">{solution.reason}</p>}
         </>
       )}

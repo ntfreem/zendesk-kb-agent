@@ -1,6 +1,7 @@
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 
@@ -35,6 +36,13 @@ export const RequestSettings = ({ s, set, models }) => (
       <Field label="Chunk size (chars)" hint="Threads longer than this are read in chronological chunks">
         <Input type="number" min={2000} value={s.chunk_chars} onChange={(e) => set({ chunk_chars: e.target.value })} className={`${inputCls} font-mono`} data-testid="chunk-chars-input" />
       </Field>
+    </div>
+    <div className="mt-3 flex items-center justify-between rounded-md border border-[#282d3d] bg-[#12151c] px-3 py-2.5">
+      <div>
+        <div className="text-sm font-medium">Test mode (don't save)</div>
+        <p className="text-[11px] text-muted-foreground">Real KB query and Claude calls; nothing is written to the database or Zendesk</p>
+      </div>
+      <Switch checked={s.dry_run} onCheckedChange={(v) => set({ dry_run: v })} data-testid="dry-run-switch" />
     </div>
     <Accordion type="multiple" className="mt-2">
       <AccordionItem value="persona" className="border-[#202534]">

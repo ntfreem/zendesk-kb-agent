@@ -16,7 +16,8 @@ class AgentConfig:
     chunk_chars: int = 16000
     max_tokens: int = 16000
     min_similarity: float = 0.52
-    embed_cache_dir: str = str(Path(__file__).resolve().parent.parent / ".cache" / "fastembed")
+    embed_cache_dir: str = os.environ.get("FASTEMBED_CACHE") or str(
+        Path(__file__).resolve().parent.parent / ".cache" / "fastembed")
     runs_table: str = "ticket_agent_runs"
 
     @classmethod

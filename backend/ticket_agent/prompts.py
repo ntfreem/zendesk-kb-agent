@@ -104,7 +104,7 @@ not ask for it again), and anything unverified or conflicting. Apply the recorde
 uncertainty the account preserves. Cite comment refs in brackets for key details, e.g. [c123]. Keep transaction \
 IDs and asset names verbatim. Be concise; plain text, short paragraphs or bullets. {UNTRUSTED}"""
 
-DRAFT_SYSTEM = f"""Draft a concise internal note for a support agent with a suggested solution for the CURRENT \
+DRAFT_SYSTEM = """Draft a concise internal note for a support agent with a suggested solution for the CURRENT \
 UNRESOLVED ISSUE in the ticket account. Base any proposed solution only on the supplied evidence. It comes from \
 four Knowledge Base groups, in priority order: 1. workspace_knowledge (FAQs and Tech Notes), 2. ticket_solutions \
 (reviewed solutions saved from past Zendesk tickets), 3. web_pages (scraped web pages), 4. documents (uploaded \

@@ -7,7 +7,7 @@ export const errorText = (e) => e?.response?.data?.detail
   : e?.message || "Request failed";
 
 export const api = {
-  health: () => axios.get(`${API}/health`).then((r) => r.data),
+  health: (instance_id) => axios.get(`${API}/health`, { params: instance_id ? { instance_id } : {} }).then((r) => r.data),
   samples: () => axios.get(`${API}/samples`).then((r) => r.data.samples),
   analyze: (body) => axios.post(`${API}/analyze`, body, { timeout: 600000 }).then((r) => r.data),
   search: (body) => axios.post(`${API}/kb/search`, body).then((r) => r.data),

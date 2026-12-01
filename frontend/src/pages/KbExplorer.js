@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { api, errorText, GROUPS } from "@/lib/api";
 import { toast } from "sonner";
+import { WarningsBanner } from "@/components/WarningsBanner";
 
 const Stat = ({ label, value, testid }) => (
   <div className="panel p-3" data-testid={testid}>
@@ -24,6 +25,7 @@ const SearchTester = ({ instance }) => {
           className="h-9 border-[#282d3d] bg-[#0c0e12]" data-testid="kb-search-query-input" />
         <Button onClick={go} className="h-9 bg-blue-600 hover:bg-blue-700" data-testid="kb-search-run-button"><Search className="mr-1 h-4 w-4" />Search</Button>
       </div>
+      {res?.warnings?.length > 0 && <div className="mt-3"><WarningsBanner warnings={res.warnings} testid="kb-search-warnings" /></div>}
       {res && (
         <div className="mt-3 grid gap-3 md:grid-cols-2" data-testid="kb-search-results">
           {GROUPS.map((g) => (
@@ -48,7 +50,7 @@ export default function KbExplorer({ health }) {
 
   useEffect(() => { api.kbStatus(instance).then(setStatus).catch((e) => toast.error(errorText(e))); }, [instance]);
   useEffect(() => {
-    const t = setTimeout(() => api.kbEntries({ instance_id: instance, q, group }).then(setEntries).catch(() => setEntries([])), 250);
+    const t = setTimeout(() => api.kbEntries({ instance_id: instance, q, group }).then(setEntries).catch((e) => { setEntries([]); toast.error(`Couldn't load KB entries: ${errorText(e)}`); }), 250);
     return () => clearTimeout(t);
   }, [instance, q, group]);
 

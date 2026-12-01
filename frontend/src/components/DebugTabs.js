@@ -49,6 +49,7 @@ export const DebugTabs = ({ result }) => {
           <TabsTrigger value="summary-input" data-testid="debug-tab-summary-input">Summary input</TabsTrigger>
           <TabsTrigger value="kb-query" data-testid="debug-tab-kb-query">KB query & scores</TabsTrigger>
           <TabsTrigger value="final-prompt" data-testid="debug-tab-final-prompt">Final prompt</TabsTrigger>
+          <TabsTrigger value="id-check" data-testid="debug-tab-id-check">ID check</TabsTrigger>
           <TabsTrigger value="passes" data-testid="debug-tab-passes">Reading passes</TabsTrigger>
           <TabsTrigger value="summary-prompt" data-testid="debug-tab-summary-prompt">Summary prompt</TabsTrigger>
           <TabsTrigger value="history" data-testid="debug-tab-full-history">Full history</TabsTrigger>
@@ -63,6 +64,7 @@ export const DebugTabs = ({ result }) => {
           <p className="mb-2 text-xs text-muted-foreground" data-testid="debug-final-prompt-sent">{d.draft_prompt.sent ? "Sent to the model." : "Not sent: the agent stopped with Needs agent review before calling the model."}</p>
           <Prompt p={d.draft_prompt} testid="debug-final-prompt" />
         </TabsContent>
+        <TabsContent value="id-check"><Pre testid="debug-id-check">{d.draft_prompt.id_check ? j(d.draft_prompt.id_check) : "Not run: no draft was generated."}</Pre></TabsContent>
         <TabsContent value="passes" className="space-y-4">
           {d.understanding_passes.map((p) => (
             <div key={p.chunk} data-testid={`debug-pass-${p.chunk}`}>

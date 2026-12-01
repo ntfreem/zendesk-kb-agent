@@ -38,6 +38,7 @@ export const Header = ({ health }) => (
         <Pill testid="health-db" ok={health?.database?.connected} label={health?.database?.connected ? "postgres" : "db offline"} />
         <Pill testid="health-bm25" ok={health?.bm25_mode && health.bm25_mode !== "unavailable"} label={`bm25: ${health?.bm25_mode || "…"}`} />
         <Pill testid="health-vector" ok={health?.vector_search && health?.embedder?.status !== "failed"} label={`vector: ${health?.embedder?.status || "…"}`} />
+        <Pill testid="health-warnings" ok={!health?.warnings?.length} label={`${health?.warnings?.length ?? 0} server warning${health?.warnings?.length === 1 ? "" : "s"}`} />
         <Pill testid="health-key" ok={health?.anthropic_key_configured} label={health?.anthropic_key_configured ? "anthropic key: env" : "anthropic key: per request"} />
       </div>
     </div>

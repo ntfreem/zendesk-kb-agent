@@ -49,6 +49,7 @@ class AnalyzeRequest(BaseModel):
     summary_instructions: str = ""
     linked_source_ids: list[str] = []
     chunk_chars: Optional[int] = Field(None, ge=2000, le=200000)
+    dry_run: bool = False  # test mode: nothing is written to the database
 
 
 class SearchRequest(BaseModel):
@@ -64,12 +65,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         agent = TicketAnalysisAgent(config or AgentConfig.from_env())
         agent_holder["agent"] = agent
-        try:
-            await agent.initialize()
-            agent_holder["db_error"] = None
-        except Exception as e:  # keep serving so /health can report the problem
-            logger.error(f"Database initialisation failed: {e}")
-            agent_holder["db_error"] = str(e)
+        await connect()
         warm = asyncio.create_task(agent.kb.warm_embedder())
         yield
         warm.cancel()
@@ -78,18 +74,37 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     app = FastAPI(title="BridgeBot Ticket Analysis Agent", lifespan=lifespan)
     router = APIRouter(prefix="/api")
 
-    def agent() -> TicketAnalysisAgent:
+    async def connect() -> None:
+        try:
+            await agent_holder["agent"].initialize()
+            agent_holder["db_error"] = None
+        except Exception as e:  # keep serving so /health can report it; retried on the next request
+            logger.error(f"Database initialisation failed: {e}")
+            agent_holder["db_error"] = str(e)
+
+    async def agent() -> TicketAnalysisAgent:
         a = agent_holder["agent"]
+        if agent_holder.get("db_error") or a.kb.pool is None:
+            await connect()
         if agent_holder.get("db_error") or a.kb.pool is None:
             raise HTTPException(424, f"Database not connected: {agent_holder.get('db_error')}")
         return a
 
     @router.get("/health")
-    async def health():
+    async def health(instance_id: str = Query("", max_length=200)):
         a = agent_holder["agent"]
+        if agent_holder.get("db_error"):
+            await connect()
         connected = not agent_holder.get("db_error") and a.kb.pool is not None
+        warnings = []
         if connected:
             await a.kb.refresh_status()
+            warnings = await a.warnings(instance_id.strip() or None)
+        else:
+            warnings = [{"code": "database_offline", "message": f"Database not connected: {agent_holder.get('db_error')}"}]
+        if not a.config.anthropic_api_key:
+            warnings.append({"code": "no_env_api_key", "message": "ANTHROPIC_API_KEY is not set on the server; "
+                             "requests must pass api_key."})
         return {"ok": connected, "database": {"connected": connected, "error": agent_holder.get("db_error")
                                               or a.kb.error},
                 "bm25_mode": a.kb.bm25_mode, "vector_search": a.kb.vector_ready,
@@ -98,6 +113,8 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                 "anthropic_key_configured": bool(a.config.anthropic_api_key),
                 "models": list(a.config.allowed_models), "default_model": a.config.default_model,
                 "chunk_chars": a.config.chunk_chars,
+                "warnings": warnings, "database_info": a.database_info(),
+                "llm": "Anthropic API via the official SDK; there are no stand-in or mocked responses",
                 "groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}
                            for i, g in enumerate(KB_DRAFT_GROUPS, 1)]}
 
@@ -107,7 +124,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         if not body.ticket and not body.query.strip():
             raise HTTPException(422, "Provide a ticket or a query")
         try:
-            return await agent().analyze(request)
+            return await (await agent()).analyze(request)
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         except LLMError as e:
@@ -115,11 +132,11 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
 
     @router.post("/kb/search")
     async def kb_search(body: SearchRequest):
-        return await agent().search(body.query, body.instance_id, body.linked_source_ids)
+        return await (await agent()).search(body.query, body.instance_id, body.linked_source_ids)
 
     @router.get("/kb/status")
     async def kb_status(instance_id: str = Query(..., min_length=1)):
-        a = agent()
+        a = await agent()
         return {"instance_id": instance_id, "counts": await a.kb.group_counts(instance_id),
                 "instances": await a.kb.instances(), "bm25_mode": a.kb.bm25_mode, "vector_search": a.kb.vector_ready}
 
@@ -128,15 +145,15 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                          group: str = Query(""), limit: int = Query(100, ge=1, le=500)):
         if group and group not in KB_DRAFT_GROUPS:
             raise HTTPException(422, f"group must be one of {', '.join(KB_DRAFT_GROUPS)}")
-        return {"entries": await agent().kb.list_entries(instance_id, q.strip(), group, limit)}
+        return {"entries": await (await agent()).kb.list_entries(instance_id, q.strip(), group, limit)}
 
     @router.get("/runs")
     async def runs(limit: int = Query(50, ge=1, le=200)):
-        return {"runs": await agent().runs.list(limit)}
+        return {"runs": await (await agent()).runs.list(limit)}
 
     @router.get("/runs/{run_id}")
     async def run(run_id: str):
-        doc = await agent().runs.get(run_id)
+        doc = await (await agent()).runs.get(run_id)
         if not doc:
             raise HTTPException(404, "Run not found")
         return doc

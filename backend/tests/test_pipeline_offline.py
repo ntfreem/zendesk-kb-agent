@@ -21,7 +21,10 @@ async def fake_complete(self, model, system, user, schema=None):
                 "corrections": [], "conflicts": [], "kb_search_query": "transfer exchange Kraken not received NIGHT ADA"}
         return {"text": json.dumps(data), "data": data, "usage": {"input_tokens": 10, "output_tokens": 5}}
     if schema:
-        data = {"status": "supported", "draft": "Verify the tx on both explorers.", "reason": "Tech note covers it."}
+        bad = "CODE CHECK FAILED" not in system
+        draft = ("Look up the transaction on both explorers. Please ask the customer to share the transaction ID."
+                 if bad else "Look up the transaction ID the customer already supplied on both explorers.")
+        data = {"status": "supported", "draft": draft, "reason": "Tech note covers it."}
         return {"text": json.dumps(data), "data": data, "usage": {"input_tokens": 10, "output_tokens": 5}}
     return {"text": "Summary text", "data": None, "usage": {"input_tokens": 10, "output_tokens": 5}}
 
@@ -40,6 +43,14 @@ async def main():
     print("solution", result["solution"]["status"])
     print("sources", {g: [e["title"] for e in result["sources"][g]] for g in result["sources"]})
     assert [e["source_id"] for e in result["sources"]["linked_not_sent"]] == ["kb-web-holidays"]
+    check = result["debug"]["draft_prompt"]["id_check"]
+    print("id_check", result["solution"]["id_check"], [x["kind"] for x in check["supplied_identifiers"]])
+    assert check["retried"] and check["passed"] and "share the transaction ID" not in result["solution"]["draft"]
+    print("warnings", [w["code"] for w in result["warnings"]])
+    assert {"bm25_fallback", "sample_data", "local_database"} <= {w["code"] for w in result["warnings"]}
+    assert result["provenance"]["llm"]["stand_in"] is False
+    dry = await agent.analyze({"instance_id": "demo", "ticket": sample["ticket"], "api_key": "fake", "dry_run": True})
+    assert dry["saved"] is False and await agent.runs.get(dry["run_id"]) is None
     stored = await agent.runs.get(result["run_id"])
     assert "api_key" not in stored["request"]
     nokb = await agent.analyze({"instance_id": "empty-instance", "query": "anything", "api_key": "fake"})

@@ -4,8 +4,10 @@ import json
 import logging
 import time
 import uuid
+from urllib.parse import urlparse
 
-from . import prompts
+from . import guard, prompts
+from .samples import SAMPLE_KB
 from .config import AgentConfig
 from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KnowledgeBase
 from .llm import Claude, LLMError
@@ -77,7 +79,7 @@ class TicketAnalysisAgent:
         out = await llm.complete(model, system, user)
         return out["text"], {"input": summary_input, "system": system, "user": user, "usage": out["usage"]}
 
-    async def suggest(self, llm, model, ticket, understanding, evidence, request) -> tuple[dict, dict]:
+    async def suggest(self, llm, model, ticket, understanding, evidence, request, comments) -> tuple[dict, dict]:
         system = prompts.DRAFT_SYSTEM + prompts.settings_prompt(
             request.get("persona"), request.get("bot_name"), request.get("custom_instructions"), "draft")
         draft_input = {
@@ -99,10 +101,68 @@ class TicketAnalysisAgent:
             return {"status": "needs_agent_review", "draft": NEEDS_REVIEW,
                     "reason": "No knowledge base entry matched the current issue."}, prompt
         out = await llm.complete(model, system, user, prompts.DRAFT_SCHEMA)
-        data = out["data"]
-        if data.get("status") != "supported":
-            data = {"status": "needs_agent_review", "draft": NEEDS_REVIEW, "reason": data.get("reason") or ""}
-        return data, {**prompt, "sent": True, "usage": out["usage"]}
+        usage = [out["usage"]]
+        data = self._normalize(out["data"])
+        supplied = guard.supplied_identifiers(comments, understanding)
+        found = guard.violations(data["draft"], supplied) if data["status"] == "supported" else []
+        check = {"supplied_identifiers": supplied, "first_draft_violations": found, "retried": False,
+                 "removed_sentences": []}
+        if found:
+            check["retried"] = True
+            check["retry_system_suffix"] = guard.feedback(found, supplied)
+            out = await llm.complete(model, system + check["retry_system_suffix"], user, prompts.DRAFT_SCHEMA)
+            usage.append(out["usage"])
+            data = self._normalize(out["data"])
+            still = guard.violations(data["draft"], supplied) if data["status"] == "supported" else []
+            if still:
+                check["removed_sentences"] = still
+                data["draft"] = guard.strip_violations(data["draft"], still)
+        check["passed"] = not guard.violations(data["draft"], supplied)
+        data["id_check"] = {"passed": check["passed"], "retried": check["retried"],
+                            "removed": len(check["removed_sentences"])}
+        total = {k: sum(u[k] for u in usage) for k in ("input_tokens", "output_tokens")}
+        return data, {**prompt, "sent": True, "usage": total, "calls": len(usage), "id_check": check}
+
+    @staticmethod
+    def _normalize(data: dict) -> dict:
+        if data.get("status") != "supported" or not (data.get("draft") or "").strip():
+            return {"status": "needs_agent_review", "draft": NEEDS_REVIEW, "reason": data.get("reason") or ""}
+        return {"status": "supported", "draft": data["draft"], "reason": data.get("reason") or ""}
+
+    async def warnings(self, instance_id: str | None) -> list[dict]:
+        """Anything that makes this run differ from real Claude + the user's own ParadeDB KB."""
+        out = []
+        kb = self.kb
+        if kb.bm25_mode != "paradedb":
+            out.append({"code": "bm25_fallback", "message": "Keyword search is using Postgres full-text ranking, "
+                        "not ParadeDB BM25 (no bm25 index on knowledge_chunks). Scores differ from BridgeBot."})
+        if not kb.vector_ready or kb.embedder_status == "failed":
+            out.append({"code": "vector_unavailable", "message": "Vector search is unavailable (no embedding column "
+                        "or the embedding model failed to load); results are keyword-only."})
+        elif kb.embedder_status == "not_loaded":
+            out.append({"code": "vector_loading", "message": "The embedding model is still loading; this run may "
+                        "be keyword-only."})
+        if instance_id and kb.pool is not None and kb.bm25_mode != "unavailable":
+            counts = await kb.group_counts(instance_id)
+            if not counts["parts"]:
+                out.append({"code": "empty_kb", "message": f"Instance '{instance_id}' has no KB entries in this "
+                            "database. Every suggested solution will be Needs agent review."})
+            elif kb.vector_ready and counts["embedded_parts"] < counts["parts"]:
+                out.append({"code": "partial_embeddings", "message": f"{counts['parts'] - counts['embedded_parts']} "
+                            f"of {counts['parts']} KB parts have no embedding and are found by keyword only."})
+            if await kb.count_sources(instance_id, [s["id"] for s in SAMPLE_KB]):
+                out.append({"code": "sample_data", "message": f"Instance '{instance_id}' contains the built-in "
+                            "sample KB, not your own knowledge base data."})
+        if self.database_info()["host"] in ("localhost", "127.0.0.1", "::1"):
+            out.append({"code": "local_database", "message": "Connected to a local PostgreSQL "
+                        f"({self.database_info()['database']}), not a remote ParadeDB."})
+        return out
+
+    def database_info(self) -> dict:
+        u = urlparse(self.config.database_url)
+        return {"host": u.hostname, "port": u.port, "database": (u.path or "/").lstrip("/"),
+                "bm25_mode": self.kb.bm25_mode, "vector_search": self.kb.vector_ready,
+                "embedder": self.kb.embedder_status}
 
     async def analyze(self, request: dict) -> dict:
         """Each request is independent. Returns understanding, summary, solution, sources and debug."""
@@ -128,10 +188,12 @@ class TicketAnalysisAgent:
                     if query else {g: {"context": "", "entries": [], "candidates": 0, "ranked": []}
                                    for g in KB_DRAFT_GROUPS} | {"linked_not_sent": []}
                 t2 = time.monotonic()
-                solution, draft_prompt = await self.suggest(llm, model, ticket, understanding, evidence, request)
+                solution, draft_prompt = await self.suggest(llm, model, ticket, understanding, evidence, request,
+                                                            comments)
                 summary, summary_debug = await summary_task
             finally:
                 await llm.close()
+            dry_run = bool(request.get("dry_run"))
             usage = [p["usage"] for p in passes] + [summary_debug["usage"]] + \
                     ([draft_prompt["usage"]] if draft_prompt.get("usage") else [])
             result = {
@@ -144,6 +206,14 @@ class TicketAnalysisAgent:
                             "linked_not_sent": evidence["linked_not_sent"]},
                 "source_groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}
                                   for i, g in enumerate(KB_DRAFT_GROUPS, 1)],
+                "warnings": await self.warnings(instance_id),
+                "dry_run": dry_run, "saved": not dry_run,
+                "provenance": {
+                    "llm": {"provider": "anthropic", "stand_in": False,
+                            "key_source": "request" if request.get("api_key") else "environment",
+                            "calls": llm.calls},
+                    "database": self.database_info(),
+                },
                 "debug": {
                     "comments": comments,
                     "thread_text": full,
@@ -163,10 +233,12 @@ class TicketAnalysisAgent:
                 },
             }
         except (ValueError, LLMError) as e:
-            await self._log(run_id, {**request, "model": request.get("model") or self.config.default_model},
-                            None, str(e))
+            if not request.get("dry_run"):
+                await self._log(run_id, {**request, "model": request.get("model") or self.config.default_model},
+                                None, str(e))
             raise
-        await self._log(run_id, request, result, None)
+        if not dry_run:
+            await self._log(run_id, request, result, None)
         return result
 
     async def _log(self, run_id, request, result, error) -> None:
@@ -179,6 +251,7 @@ class TicketAnalysisAgent:
     async def search(self, query: str, instance_id: str, linked: list[str]) -> dict:
         evidence = await self.kb.draft_evidence(" ".join(query.split()[:80]), instance_id, linked)
         return {"query": query, "bm25_mode": self.kb.bm25_mode, "vector": self.kb.vector_ready,
+                "warnings": await self.warnings(instance_id), "database": self.database_info(),
                 "groups": {g: {"label": GROUP_LABELS[g], "entries": evidence[g]["entries"],
                                "candidates": evidence[g]["candidates"], "ranked": evidence[g]["ranked"],
                                "context": evidence[g]["context"]} for g in KB_DRAFT_GROUPS},
