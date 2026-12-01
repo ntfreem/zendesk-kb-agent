@@ -6,7 +6,7 @@ A standalone, separately deployable agent that BridgeBot (or any app) calls with
 2. **Suggested solution**: searches BridgeBot's KB for the *current unresolved issue*. If no supported fix is found it returns exactly `Needs agent review` and stops. It does not generate questions.
 
 ## How the ticket is read
-- Comments are sorted chronologically and labelled `[c<comment id>]` with their role (Customer = `requester_id`, Agent, or Agent internal note).
+- Comments are sorted chronologically and labelled `[c<comment id>]` with their role (Customer = `requester_id` or a comment `role` of `end-user`/`customer`; Agent = `agent`/`admin` or no role; Agent internal note).
 - Short threads (≤ `chunk_chars`, default 16,000) are read in one pass. Longer threads are read in chronological chunks. The account is carried forward between chunks, so facts, transaction IDs, agent corrections and changes in the customer's ask are kept.
 - The account holds: `customer_requests` (resolved/open/superseded), `resolved_issues`, `current_issue`, `unverified`, `key_facts`, `provided_by_customer` (never re-requested), `corrections` (earlier→later ref), `conflicts` (kept, not resolved), and `kb_search_query`. Every item cites the original comment refs.
 
@@ -91,6 +91,7 @@ The page loads no analytics or session-recording scripts.
 `POST /api/analyze` (header `X-Access-Key`). Raw Zendesk comments are accepted as-is:
 - Attachment objects are accepted, and unknown fields such as `html_body`, `via` and `metadata` are ignored.
 - `plain_body` is used when `body` is empty.
+- Send each comment author's Zendesk role as `role` (`end-user`, `agent`, `admin`). Without it, only the requester counts as the customer, so a CC'd user or a second customer address is read as an agent.
 - Attachments are shown to the model by name, type and size only. Their `content_url` (which contains a token) is never sent.
 
 Example request:
