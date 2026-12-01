@@ -93,3 +93,9 @@ mobile/.metro-cache/
 credentials.json
 *.key
 .credentials
+
+# Local Postgres data (preview sandbox)
+pgdata/
+backend/.cache/
+!.env.example
+!**/.env.example

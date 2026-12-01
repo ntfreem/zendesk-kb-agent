@@ -30,7 +30,6 @@ async def fake_complete(self, model, system, user, schema=None):
 
 
 async def main():
-    llm_mod.Claude.complete = fake_complete
     agent = TicketAnalysisAgent(AgentConfig(database_url=os.environ["DATABASE_URL"]))
     await agent.initialize()
     sample = SAMPLE_TICKETS[0]
@@ -59,4 +58,14 @@ async def main():
     await agent.close()
 
 
-asyncio.run(main())
+def test_offline_pipeline(monkeypatch):
+    monkeypatch.setattr(llm_mod.Claude, "complete", fake_complete)
+    asyncio.run(main())
+
+
+if __name__ == "__main__":
+    from pathlib import Path
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+    llm_mod.Claude.complete = fake_complete
+    asyncio.run(main())

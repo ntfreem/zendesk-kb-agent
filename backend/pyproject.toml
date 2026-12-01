@@ -7,7 +7,7 @@ name = "bridgebot-ticket-agent"
 version = "0.1.0"
 description = "Standalone ticket analysis agent: one account of the full ticket -> summary + KB-backed suggested solution"
 requires-python = ">=3.10"
-dependencies = ["anthropic>=0.40", "asyncpg>=0.29", "fastembed==0.9.1", "fastapi>=0.110", "uvicorn>=0.29", "pydantic>=2"]
+dependencies = ["anthropic>=0.40", "asyncpg>=0.29", "fastembed==0.9.1", "fastapi>=0.110", "uvicorn>=0.29", "pydantic>=2", "python-dotenv>=1.0"]
 
 [project.scripts]
 ticket-agent = "ticket_agent.cli:main"

@@ -1,0 +1,36 @@
+{
+  "summary": "Round 3 + Point 2 testing. Backend pytest: 44/44 passed with the documented command (JUnit in test_reports/pytest/pytest_results.xml). Public-URL curl (tests/manual_round3_public.sh): every /api endpoint (health, samples, runs, runs/{id}, kb/status, kb/entries, analyze, kb/search) returns 401 without a key, with a wrong Bearer, and with a wrong X-Access-Key. With X-Access-Key or a Bearer key: 200 (runs/unknown is 404). A raw Zendesk ticket (description null, attachment objects with extra fields, html_body/plain_body/via/metadata/audit_id, extra ticket fields) with dry_run=true and no api_key returns 424 'No Anthropic API key', not 422, and writes no run row. The backend's /docs and /openapi.json return 404 (at the public root, /docs returns the SPA HTML, which is expected). CORS: an evil origin's preflight gets 400 with no allow-origin, and the configured origin gets 200. 429 confirmed: after 20 failures, even the correct key got 429. Guard: 'Please confirm <hash> is correct.' is flagged. _parse_json turns truncated/no-JSON/array/extra-data input into an LLMError with the max_tokens hint. Git: pgdata has 0 tracked files and is ignored (.gitignore:98). Both .env.example files are un-ignored by !**/.env.example and contain no real key. python-dotenv is in pyproject. index.html has no PostHog/emergent.sh script (the served page has only a comment mentioning PostHog, plus the proxy-injected recorder.js). UI: access-gate shows first. A wrong key shows 'Invalid access key.' and stores nothing. The correct key unlocks. Reload stays unlocked (sessionStorage; localStorage is empty). lock-button returns to the gate and clears the key. A stale key in sessionStorage goes back to the gate with 'The access key was rejected'. Round 2 regression passes: 4 sample buttons, thread preview (10 comments), the 4 instance warnings, dry-run-switch toggles, a dry run with no key shows analysis-error-alert, 'nothing' gives warning-empty_kb, the KB page shows 8 rows and the search tester 4 groups, the runs page works, and a deep-link reload on /runs stays unlocked. ticket_agent_runs had 0 rows before and 0 after.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "auth.AccessGuard rate limiter (_client_id)", "issue": "The client id is the FIRST X-Forwarded-For value, and the preview ingress passes it through as the client sent it. So an attacker can rotate the X-Forwarded-For header and never hit 429. Verified: 22 wrong-key requests with X-Forwarded-For 10.0.0.1..22 all got 401, none got 429. The same spoofing can lock out a real client: send 20 bad requests with the victim's IP in X-Forwarded-For. The lockout also blocks the valid key (once 20 failures are recorded, the correct key gets 429 too). Fix: use the right-most / trusted-proxy hop (configurable TRUSTED_PROXY_HOPS), let a valid key through even while locked out (or only lock out failures), and cap/evict the failures dict, which grows without limit per spoofed IP.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "guard._RECONFIRM", "issue": "False positive: the plain statement 'Thanks, <hash> is correct.' is flagged and would be stripped, because the bare '\\b(?:is|was) correct\\b' branch matches any sentence that has the value in it. It also misses 'Is <hash> the right hash?'. Limit the bare branch to questions/imperatives."},
+      {"endpoint": "guard._AGENT_CHECK", "issue": "'We will look up <hash> on cardanoscan; please confirm it is correct.' is NOT flagged: an agent-check word anywhere in the sentence exempts the customer ask in the same sentence. Split on ';' or apply the exemption per clause."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Header", "issues": ["Still '3 server warnings' in the header vs '· 4' in the Operator banner (the round-2 note). It is now labelled 'server warnings', so this is acceptable."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_round3.py", "/app/backend/tests/manual_round3_public.sh", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "HIGH: Rate limiter: don't trust the client-supplied first X-Forwarded-For hop (use the trusted right-most hop). Don't 429 a request that carries the valid key. Bound the failures dict.",
+    "Guard: narrow _RECONFIRM so a plain statement '<value> is correct.' isn't flagged, and apply the _AGENT_CHECK exemption per clause"
+  ],
+  "critical_code_review_comments": [
+    "auth.py: hmac.compare_digest is good. The limiter's per-IP state is in-process only, so with multiple workers/replicas the real limit is 20×N.",
+    "AccessGate: an http 429 shows errorText (detail 'Too many failed access attempts'), which is fine. Consider showing the Retry-After value.",
+    "App.js: the health poll ignores 401 because the interceptor already locks. Good.",
+    "kb.refresh_status runs on every /health call (every 20s per open tab), so the bm25/vector probes run each time. Cheap, but consider caching it."
+  ],
+  "updated_files": ["/app/backend/tests/manual_round3_public.sh (new; curl checks, sends X-Forwarded-For to avoid locking the tester IP)"],
+  "success_rate": {"backend": "100% (44/44 pytest + all curl checks). 1 security gap in the rate limiter", "frontend": "100% of requested flows"},
+  "seed_data_creation": "None. ticket_agent_runs: 0 rows before and 0 after.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "The key in backend/.env is quoted. Strip the quotes when you read it with grep/cut. When curling, add a unique X-Forwarded-For header (or browser page.set_extra_http_headers) so you don't 429 your own IP. This works only because of the spoofing issue above, so once it's fixed, keep failed attempts under 20 per 5 minutes. Nav uses links named 'Knowledge Base' and 'Run history'. Still untested: success-path UI with a real Claude key."
+}

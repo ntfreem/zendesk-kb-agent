@@ -58,3 +58,24 @@ Read /app/memory/product/requirements.md and build it. The requirements describe
 - P1: Connect the user's ParadeDB via `DATABASE_URL`, and add a BridgeBot client snippet to discord-pro.
 - P1: API auth (shared secret) when needed.
 - P2: Delete-runs endpoint, run comparison view, effort parameter, an evaluation set of tricky tickets.
+
+## Round 3 (2026-12-01): fixes from the user's VM review + access key decision
+- **Raw Zendesk payloads:** Zendesk comments are accepted as-is (attachment objects, extra fields, `plain_body`, null description). Attachments are shown to the model by name, type and size only; the token-bearing `content_url` is never sent.
+- **Test page:** the Emergent script and the PostHog recorder are removed from `index.html`.
+- **Repo hygiene:** `pgdata/` is untracked and gitignored. `.env.example` files were added for backend and frontend.
+- **Truncated or malformed Claude JSON:** returns a 424 with a clear message, and the run is saved. Any unexpected error is also logged as a run.
+- **Guard:** handles "please confirm <value> is correct" and checks each clause separately. A plain "<value> is correct." statement is not flagged.
+- **CLI:** loads `backend/.env`. `python-dotenv` is added to `pyproject.toml`.
+- **Search health:**
+  - Real vector status: pgvector version, a distance probe and query-time errors, reported as `vector_failed` / `pgvector_old`.
+  - pgvector <0.8 skips `iterative_scan`.
+  - The ParadeDB syntax is probed (paradedb.* / pdb.*), with a `bm25_failed` warning if none works.
+- **Access key (user decision):**
+  - Every /api endpoint needs `X-Access-Key` or Bearer.
+  - Failed attempts are rate-limited using trusted proxy hops; the valid key is never locked out.
+  - `/docs` is disabled.
+  - CORS only allows `CORS_ORIGINS`, and `*` is refused.
+  - The test page has an access gate (sessionStorage) and a Lock button.
+  - The CLI asks for or generates the key and asks for the allowed origins.
+  - Documented in the README and the BridgeBot example.
+- Tests: 51 passing (`backend/tests`, conftest cleans up runs).

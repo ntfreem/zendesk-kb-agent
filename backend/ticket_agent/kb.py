@@ -62,6 +62,19 @@ SELECT COUNT(*) FROM pg_class c JOIN pg_am a ON c.relam = a.oid
 JOIN pg_index i ON i.indexrelid = c.oid JOIN pg_class t ON i.indrelid = t.oid
 WHERE a.amname = 'bm25' AND t.relname = 'knowledge_chunks'
 """
+# (parse expression, score function) by pg_search version: <0.19 paradedb.*, 0.19 pdb.*, >=0.20 both.
+_BM25_VARIANTS = [("paradedb.parse({q}, lenient => true)", "paradedb.score"),
+                  ("pdb.parse({q}, lenient => true)", "pdb.score"),
+                  ("paradedb.parse({q})", "paradedb.score")]
+
+
+ITERATIVE_SCAN_SQL = "SET LOCAL hnsw.iterative_scan = relaxed_order"
+
+
+def _version_tuple(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3])
+
+
 _CHUNK_COLUMNS = "c.id, c.source_id, c.title, c.content, c.part, c.parts, s.priority, s.type, s.url, s.tags"
 
 
@@ -125,6 +138,14 @@ class KnowledgeBase:
         self.bm25_mode = "unavailable"  # paradedb | fulltext | unavailable
         self.vector_ready = False
         self.error: str | None = None
+        self.bm25_error: str | None = None
+        self.bm25_variant: tuple[str, str] = _BM25_VARIANTS[0]
+        self.pg_search_version: str | None = None
+        self.pgvector_version: str | None = None
+        self.iterative_scan = False
+        self.vector_error: str | None = None
+        self.vector_runtime_error: str | None = None  # last query-time failure; cleared by the next success
+        self.bm25_runtime_error: str | None = None
         self._embedder = None
         self._embedder_failed = False
         self._lock = threading.Lock()
@@ -144,10 +165,46 @@ class KnowledgeBase:
                 self.error = "KB tables knowledge_sources_index / knowledge_chunks not found"
                 return
             self.error = None
-            self.bm25_mode = "paradedb" if await conn.fetchval(_BM25_INDEX_CHECK) else "fulltext"
-            self.vector_ready = bool(await conn.fetchval(
+            versions = {r["extname"]: r["extversion"] for r in await conn.fetch(
+                "SELECT extname, extversion FROM pg_extension WHERE extname IN ('pg_search', 'vector')")}
+            self.pg_search_version, self.pgvector_version = versions.get("pg_search"), versions.get("vector")
+            self.bm25_mode, self.bm25_error = "fulltext", None
+            if await conn.fetchval(_BM25_INDEX_CHECK):
+                await self._probe_bm25(conn)
+            has_column = bool(await conn.fetchval(
                 "SELECT count(*) FROM information_schema.columns "
                 "WHERE table_name = 'knowledge_chunks' AND column_name = 'embedding'"))
+            await self._probe_vector(conn, has_column)
+
+    async def _probe_bm25(self, conn) -> None:
+        """Pick the ParadeDB query syntax this pg_search version accepts (paradedb.* vs pdb.*, lenient)."""
+        errors = []
+        for parse, score in _BM25_VARIANTS:
+            try:
+                await conn.fetch(f"SELECT {score}(c.id) FROM knowledge_chunks c "
+                                 f"WHERE c.id @@@ {parse.format(q='$1')} LIMIT 1", "probe")
+                self.bm25_mode, self.bm25_variant = "paradedb", (parse, score)
+                return
+            except Exception as e:
+                errors.append(f"{parse.split('(')[0]}/{score}: {e}")
+        self.bm25_error = "ParadeDB bm25 index found but no query syntax worked; using full-text ranking. " + \
+            " | ".join(errors)
+        logger.error(self.bm25_error)
+
+    async def _probe_vector(self, conn, has_column: bool) -> None:
+        self.vector_ready, self.vector_error = False, None
+        if not has_column:
+            return
+        if not self.pgvector_version:
+            self.vector_error = "knowledge_chunks.embedding exists but the pgvector extension is not installed"
+            return
+        self.iterative_scan = _version_tuple(self.pgvector_version) >= (0, 8)
+        try:
+            await conn.fetch("SELECT embedding <=> embedding FROM knowledge_chunks WHERE embedding IS NOT NULL LIMIT 1")
+            self.vector_ready = True
+        except Exception as e:
+            self.vector_error = f"Vector distance query failed: {e}"
+            logger.error(self.vector_error)
 
     async def close(self) -> None:
         if self.pool:
@@ -165,6 +222,14 @@ class KnowledgeBase:
                     self._embedder_failed = True
                     logger.warning(f"Embeddings unavailable, BM25 only: {e}")
         return self._embedder
+
+    @property
+    def vector_status(self) -> dict:
+        """Real vector capability: column + pgvector + distance probe + embedder + last query outcome."""
+        error = self.vector_error or self.vector_runtime_error or \
+            ("embedding model failed to load" if self._embedder_failed else None)
+        return {"ok": self.vector_ready and not error, "error": error, "pgvector_version": self.pgvector_version,
+                "iterative_scan": self.iterative_scan, "embedder": self.embedder_status}
 
     @property
     def embedder_status(self) -> str:
@@ -193,14 +258,25 @@ class KnowledgeBase:
     async def bm25_rows(self, instance_id: str, terms: list[str], source_filter: str = "") -> list[dict]:
         if not terms or self.bm25_mode == "unavailable":
             return []
+        parse, score = self.bm25_variant
+        try:
+            rows = await self._bm25_query(instance_id, terms, source_filter, parse, score)
+        except Exception as e:
+            self.bm25_runtime_error = f"Keyword search failed at query time: {e}"
+            logger.error(self.bm25_runtime_error)
+            return []
+        self.bm25_runtime_error = None
+        return rows
+
+    async def _bm25_query(self, instance_id, terms, source_filter, parse, score) -> list[dict]:
         async with self.pool.acquire() as conn:
             if self.bm25_mode == "paradedb":
                 rows = await conn.fetch(
-                    f"SELECT {_CHUNK_COLUMNS}, paradedb.score(c.id) AS bm25_score "
+                    f"SELECT {_CHUNK_COLUMNS}, {score}(c.id) AS bm25_score "
                     "FROM knowledge_chunks c JOIN knowledge_sources_index s ON s.id = c.source_id "
                     "WHERE c.instance_id = $1 AND s.is_active = true "
-                    "AND c.id @@@ paradedb.parse($2, lenient => true) " + source_filter +
-                    " ORDER BY paradedb.score(c.id) DESC LIMIT $3",
+                    f"AND c.id @@@ {parse.format(q='$2')} " + source_filter +
+                    f" ORDER BY {score}(c.id) DESC LIMIT $3",
                     instance_id, " ".join(terms), KB_SEARCH_CANDIDATES)
             else:  # local fallback without pg_search: Postgres full-text ranking over the same parts
                 rows = await conn.fetch(
@@ -222,7 +298,8 @@ class KnowledgeBase:
         try:
             async with self.pool.acquire() as conn:
                 async with conn.transaction():
-                    await conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
+                    if self.iterative_scan:  # pgvector >= 0.8 only
+                        await conn.execute(ITERATIVE_SCAN_SQL)
                     rows = await conn.fetch(
                         f"SELECT {_CHUNK_COLUMNS}, 1 - (c.embedding <=> $2::vector) AS similarity "
                         "FROM knowledge_chunks c JOIN knowledge_sources_index s ON s.id = c.source_id "
@@ -230,8 +307,10 @@ class KnowledgeBase:
                         + source_filter + " ORDER BY c.embedding <=> $2::vector LIMIT $3",
                         instance_id, vector, KB_SEARCH_CANDIDATES)
         except Exception as e:
-            logger.warning(f"Vector search failed, BM25 only: {e}")
+            self.vector_runtime_error = f"Vector search failed at query time (results were keyword-only): {e}"
+            logger.error(self.vector_runtime_error)
             return []
+        self.vector_runtime_error = None
         return [dict(r) for r in rows if r["similarity"] >= self.config.min_similarity]
 
     @staticmethod

@@ -1,5 +1,7 @@
-# Optional Docker setup. Point DATABASE_URL at your ParadeDB:
-#   DATABASE_URL=postgresql://user:pass@host:5432/db ANTHROPIC_API_KEY=sk-ant-... docker compose up --build
+# Optional Docker setup. Point DATABASE_URL at your ParadeDB and set the access key + your own sites:
+#   DATABASE_URL=postgresql://user:pass@host:5432/db ANTHROPIC_API_KEY=sk-ant-... \
+#   TICKET_AGENT_ACCESS_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(32))') \
+#   CORS_ORIGINS=https://bridgebot.example.com docker compose up --build
 # For a throwaway local ParadeDB (pg_search + pgvector) with the sample KB:
 #   docker compose --profile local-db up --build
 #   docker compose exec agent python -m ticket_agent seed-demo
@@ -13,7 +15,9 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       TICKET_AGENT_DEFAULT_MODEL: ${TICKET_AGENT_DEFAULT_MODEL:-claude-sonnet-5-5}
       KB_MIN_SIMILARITY: ${KB_MIN_SIMILARITY:-0.52}
-      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      TICKET_AGENT_ACCESS_KEY: ${TICKET_AGENT_ACCESS_KEY:?set TICKET_AGENT_ACCESS_KEY (32+ characters)}
+      CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS to your own sites, comma-separated}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
     restart: unless-stopped
 
   paradedb:

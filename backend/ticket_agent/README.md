@@ -27,14 +27,22 @@ A standalone, separately deployable agent that BridgeBot (or any app) calls with
 pip install -e backend         # or: pip install -r backend/requirements.txt
 python -m ticket_agent serve --port 8001
 ```
-- When the database connection string and Anthropic key are not set, it asks for them (`DATABASE_URL`, `ANTHROPIC_API_KEY`).
+- Settings are read from `backend/.env` (the same file `uvicorn server:app` uses), then `./.env`. Real environment variables win. Copy `backend/.env.example` to start.
+- `serve` asks for anything that isn't set:
+  - the database connection string (`DATABASE_URL`)
+  - the Anthropic key (`ANTHROPIC_API_KEY`)
+  - the **access key** (`TICKET_AGENT_ACCESS_KEY`, at least 32 characters; leave it empty to generate one, which is printed once)
+  - the **allowed sites** (`CORS_ORIGINS`)
+- Without a terminal (Docker, systemd), `serve` refuses to start when the access key is missing or weaker than 32 characters, or when `CORS_ORIGINS` is empty or `*`.
 - `python -m ticket_agent analyze request.json` analyzes one request from the command line.
 - `python -m ticket_agent seed-demo` loads the sample KB into instance `demo`.
 
 ## Docker (optional)
 The agent doesn't need Docker. If you prefer it, use `backend/Dockerfile` with `docker-compose.yml` at the repo root:
 ```bash
-DATABASE_URL=postgresql://user:pass@host:5432/db ANTHROPIC_API_KEY=sk-ant-... docker compose up --build
+DATABASE_URL=postgresql://user:pass@host:5432/db ANTHROPIC_API_KEY=sk-ant-... \
+TICKET_AGENT_ACCESS_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(32))') \
+CORS_ORIGINS=https://bridgebot.example.com docker compose up --build
 # or a throwaway local ParadeDB with the sample KB:
 docker compose --profile local-db up --build && docker compose exec agent python -m ticket_agent seed-demo
 ```
@@ -43,6 +51,10 @@ docker compose --profile local-db up --build && docker compose exec agent python
 - **Test mode:** `"dry_run": true` runs the full analysis, including the real KB query and real Claude calls, but writes nothing. No `ticket_agent_runs` row is created, and the agent never writes to Zendesk. The response has `"saved": false`.
 - **Warnings:** `warnings` appear in `/api/analyze`, `/api/kb/search` and `/api/health?instance_id=...`. Each one is a `{code, message}` pair, with these codes:
   - `bm25_fallback`: ParadeDB BM25 is not available, so full-text ranking is used instead.
+  - `bm25_failed`: a bm25 index exists but no query syntax works, or the last keyword query failed.
+    - On startup and on every health call, the agent probes which syntax works: `paradedb.parse(..., lenient => true)` with `paradedb.score` (pg_search 0.20 and later, or earlier than 0.19), or the same with `pdb.parse`/`pdb.score` (0.19), or `paradedb.parse` without `lenient`.
+  - `vector_failed`: the real error message, if the distance probe or the last vector query failed.
+  - `pgvector_old`: pgvector older than 0.8. `hnsw.iterative_scan` is skipped instead of failing silently, but filtered searches can return fewer matches.
   - `vector_unavailable` or `vector_loading`.
   - `partial_embeddings`.
   - `empty_kb`.
@@ -56,8 +68,32 @@ docker compose --profile local-db up --build && docker compose exec agent python
 
   If the draft asks for any of them, it is regenerated once with the offending sentences quoted. Any sentence still asking is removed. The result is reported in `solution.id_check` and `debug.draft_prompt.id_check`.
 
-## API (no authentication yet)
-`POST /api/analyze`
+## Access key and allowed sites
+- Every `/api` endpoint, including `/api/health` and `/api/runs`, needs the key as `X-Access-Key: <key>` or `Authorization: Bearer <key>`.
+  - A wrong or missing key gets `401`.
+  - After 20 failed attempts from one client in 5 minutes, that client's invalid requests get `429` with `Retry-After`. A request with the valid key is never locked out.
+  - Behind proxies, set `TRUSTED_PROXY_HOPS` to the number of proxies you control (for example `1` behind a single nginx). The client is then taken from that many hops from the right of `X-Forwarded-For`. The client-written left part is ignored.
+  - With the default `0`, the socket peer is used.
+  - The limiter is in-process, so each worker or replica counts on its own.
+  - The key is compared in constant time. `/docs` and `/openapi.json` are disabled.
+- CORS only allows the sites in `CORS_ORIGINS` (comma-separated, `*` refused). Only the `X-Access-Key`, `Authorization` and `Content-Type` headers are allowed. CORS is not authentication: server-to-server callers like BridgeBot are not affected by it, and they still need the key.
+- The test page asks for the key on load. It keeps the key in that browser tab only (sessionStorage) and never in the build. "Lock" forgets it.
+- Keep the key in BridgeBot's server-side environment, never in browser code. Rotate it by changing `TICKET_AGENT_ACCESS_KEY` on both sides and restarting.
+
+## Test page (React, optional)
+```bash
+cd frontend && cp .env.example .env    # REACT_APP_BACKEND_URL=http://localhost:8001
+yarn install && yarn start             # http://localhost:3000, which must be listed in CORS_ORIGINS
+```
+The page loads no analytics or session-recording scripts.
+
+## API
+`POST /api/analyze` (header `X-Access-Key`). Raw Zendesk comments are accepted as-is:
+- Attachment objects are accepted, and unknown fields such as `html_body`, `via` and `metadata` are ignored.
+- `plain_body` is used when `body` is empty.
+- Attachments are shown to the model by name, type and size only. Their `content_url` (which contains a token) is never sent.
+
+Example request:
 ```json
 {
   "instance_id": "workspace-id",
@@ -68,7 +104,8 @@ docker compose --profile local-db up --build && docker compose exec agent python
   "query": "alternative to ticket: a single customer message",
   "persona": "", "bot_name": "", "custom_instructions": "", "summary_instructions": "",
   "linked_source_ids": ["kb-entry-id"],
-  "chunk_chars": 16000
+  "chunk_chars": 16000,
+  "dry_run": false
 }
 ```
 - Allowed models are `claude-haiku-5-5`, `claude-sonnet-5-5` (default) and `claude-opus-5-5`.
@@ -81,11 +118,28 @@ Other endpoints: `GET /api/health`, `POST /api/kb/search`, `GET /api/kb/status`,
 
 Runs are logged to the agent's own table `ticket_agent_runs`, in the same PostgreSQL database. API keys are never stored.
 
+Errors:
+- `401`/`429`: access key.
+- `422`: invalid request.
+- `424`: Anthropic or database problem. This includes an answer cut off at the output token limit, reported as "malformed JSON (the answer hit the output token limit...)".
+- `500`: unexpected error.
+
+Every failed run is still logged with its error, except in `dry_run`.
+
 ## Calling from BridgeBot
+Set `TICKET_AGENT_URL` and `TICKET_AGENT_ACCESS_KEY` in BridgeBot's backend environment (server-side only).
 ```python
+import os, httpx
+
+AGENT_URL = os.environ["TICKET_AGENT_URL"]
+AGENT_HEADERS = {"X-Access-Key": os.environ["TICKET_AGENT_ACCESS_KEY"]}
+
 payload = {"instance_id": instance_id, "model": config.get("model"), "ticket": {**ticket, "comments": history},
            "persona": config.get("persona"), "custom_instructions": config.get("custom_instructions"),
            "summary_instructions": config.get("zendesk_summary_instructions"),
            "linked_source_ids": await _zendesk_linked_source_ids(instance_id, ticket_id)}
-result = (await httpx.AsyncClient(timeout=300).post(f"{AGENT_URL}/api/analyze", json=payload)).json()
+async with httpx.AsyncClient(timeout=300) as client:
+    response = await client.post(f"{AGENT_URL}/api/analyze", json=payload, headers=AGENT_HEADERS)
+    response.raise_for_status()   # 401 = wrong key, 424 = Anthropic/DB problem
+    result = response.json()
 ```

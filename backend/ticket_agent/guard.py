@@ -34,6 +34,7 @@ _ASK = re.compile(
     r"(?:have|get) the customer (?:to )?(?:provide|share|send|resend|confirm)|"
     r"what (?:is|was) (?:your|the customer's|their) |obtain (?:the|their))", re.I)
 _ALREADY = re.compile(r"\b(already|supplied|provided|they gave|was given|on file|in \[?c\d+\]?)", re.I)
+_AGENT_CHECK = re.compile(r"\b(explorer|cardanoscan|look (?:it )?up|search for|on[- ]chain|in the (?:admin|console|logs))\b", re.I)
 _NEGATED_ALREADY = re.compile(r"\b(?:haven't|have not|hasn't|has not|didn't|did not|not)\b[^.]{0,20}\balready\b|"
                               r"\bif (?:you|they) (?:haven't|have not)\b", re.I)
 
@@ -62,14 +63,31 @@ def _sentences(text: str) -> list[str]:
     return [s for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
 
 
+# Asking the customer to re-confirm a value they gave, e.g. "Please confirm <hash> is correct."
+_RECONFIRM = re.compile(
+    r"\b(?:please|kindly|can you|could you|would you)\s+(?:re-?)?(?:confirm|verify|double[- ]check|check)\b|"
+    r"\b(?:is|was)\b[^.?!;]{0,160}\b(?:correct|right|accurate)\b[^.?!;]{0,40}\?", re.I)
+
+
+def _clauses(sentence: str) -> list[str]:
+    return [c for c in re.split(r"\s*[;:\u2014\u2013]\s*|\s+-\s+", sentence) if c.strip()]
+
+
 def violations(draft: str, supplied: list[dict]) -> list[dict]:
     kinds = {s["kind"] for s in supplied}
     values = [s["value"] for s in supplied if s["value"]]
     out = []
     for sentence in _sentences(draft):
+        lower = sentence.lower()
+        value = next((v for v in values if v.lower() in lower), None)
+        if value:  # a clause asking to (re)confirm the value itself, or "it/this/that" referring to it
+            asking = [c for c in _clauses(sentence) if _RECONFIRM.search(c) and not _AGENT_CHECK.search(c)]
+            refers = any(value.lower() in c.lower() or re.search(r"\b(it|this|that)\b", c, re.I) for c in asking)
+        if value and refers:
+            out.append({"sentence": sentence.strip(), "matched": value})
+            continue
         if not _ASK.search(sentence) or (_ALREADY.search(sentence) and not _NEGATED_ALREADY.search(sentence)):
             continue
-        lower = sentence.lower()
         hit = next((v for v in values if v.lower() in lower), None) or \
             next((p for k in kinds for p in KINDS[k] if re.search(rf"\b{re.escape(p)}\b", lower)), None)
         if hit:

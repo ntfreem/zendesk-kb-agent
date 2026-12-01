@@ -1,15 +1,15 @@
-"""HTTP API for calling apps (BridgeBot) and the operator test UI. No authentication yet."""
+"""HTTP API for calling apps (BridgeBot) and the operator test UI. Every /api route needs the access key."""
 import asyncio
 import logging
-import os
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Any, Optional
 
-from fastapi import APIRouter, FastAPI, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.cors import CORSMiddleware
 
 from .agent import TicketAnalysisAgent
+from .auth import AccessGuard, parse_origins
 from .config import AgentConfig
 from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KB_EMBED_MODEL
 from .llm import LLMError
@@ -19,21 +19,25 @@ logger = logging.getLogger("ticket_agent.api")
 
 
 class Comment(BaseModel):
+    """Zendesk/BridgeBot comment as-is; unknown Zendesk fields (html_body, via, metadata...) are kept."""
+    model_config = ConfigDict(extra="allow")
     id: Optional[int | str] = None
     author_id: Optional[int | str] = None
     created_at: Optional[str] = None
-    public: bool = True
-    body: str = ""
-    attachments: list[str] = []
+    public: Optional[bool] = True
+    body: Optional[str] = ""
+    plain_body: Optional[str] = None
+    attachments: Optional[list[dict[str, Any] | str]] = None
     role: Optional[str] = None
 
 
 class Ticket(BaseModel):
+    model_config = ConfigDict(extra="allow")
     id: Optional[int | str] = None
-    subject: str = ""
-    status: str = ""
+    subject: Optional[str] = ""
+    status: Optional[str] = ""
     requester_id: Optional[int | str] = None
-    description: str = ""
+    description: Optional[str] = ""
     comments: list[Comment] = []
 
 
@@ -59,11 +63,14 @@ class SearchRequest(BaseModel):
 
 
 def create_app(config: AgentConfig | None = None) -> FastAPI:
+    config = config or AgentConfig.from_env()
+    guard = AccessGuard(config.access_key)  # fails fast without a strong access key
+    origins = parse_origins(config.cors_origins)
     agent_holder: dict = {}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        agent = TicketAnalysisAgent(config or AgentConfig.from_env())
+        agent = TicketAnalysisAgent(config)
         agent_holder["agent"] = agent
         await connect()
         warm = asyncio.create_task(agent.kb.warm_embedder())
@@ -71,8 +78,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         warm.cancel()
         await agent.close()
 
-    app = FastAPI(title="BridgeBot Ticket Analysis Agent", lifespan=lifespan)
-    router = APIRouter(prefix="/api")
+    app = FastAPI(title="BridgeBot Ticket Analysis Agent", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    router = APIRouter(prefix="/api", dependencies=[Depends(guard)])
 
     async def connect() -> None:
         try:
@@ -107,7 +115,8 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                              "requests must pass api_key."})
         return {"ok": connected, "database": {"connected": connected, "error": agent_holder.get("db_error")
                                               or a.kb.error},
-                "bm25_mode": a.kb.bm25_mode, "vector_search": a.kb.vector_ready,
+                "bm25_mode": a.kb.bm25_mode, "bm25_error": a.kb.bm25_runtime_error or a.kb.bm25_error,
+                "vector_search": a.kb.vector_status["ok"], "vector": a.kb.vector_status,
                 "embedder": {"model": KB_EMBED_MODEL, "status": a.kb.embedder_status},
                 "min_similarity": a.config.min_similarity,
                 "anthropic_key_configured": bool(a.config.anthropic_api_key),
@@ -129,6 +138,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             raise HTTPException(422, str(e)) from e
         except LLMError as e:
             raise HTTPException(424, str(e)) from e
+        except Exception as e:  # already logged to the run table by the agent
+            logger.exception("analyze failed")
+            raise HTTPException(500, f"Analysis failed: {type(e).__name__}: {e}") from e
 
     @router.post("/kb/search")
     async def kb_search(body: SearchRequest):
@@ -138,7 +150,8 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     async def kb_status(instance_id: str = Query(..., min_length=1)):
         a = await agent()
         return {"instance_id": instance_id, "counts": await a.kb.group_counts(instance_id),
-                "instances": await a.kb.instances(), "bm25_mode": a.kb.bm25_mode, "vector_search": a.kb.vector_ready}
+                "instances": await a.kb.instances(), "bm25_mode": a.kb.bm25_mode,
+                "vector_search": a.kb.vector_status["ok"]}
 
     @router.get("/kb/entries")
     async def kb_entries(instance_id: str = Query(..., min_length=1), q: str = Query("", max_length=300),
@@ -163,7 +176,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         return {"samples": SAMPLE_TICKETS}
 
     app.include_router(router)
-    app.add_middleware(CORSMiddleware, allow_credentials=True,
-                       allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
-                       allow_methods=["*"], allow_headers=["*"])
+    app.add_middleware(CORSMiddleware, allow_credentials=False, allow_origins=origins,
+                       allow_methods=["GET", "POST", "OPTIONS"],
+                       allow_headers=["X-Access-Key", "Authorization", "Content-Type"])
     return app

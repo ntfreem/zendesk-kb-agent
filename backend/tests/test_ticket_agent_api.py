@@ -9,7 +9,7 @@ BASE_URL = os.environ.get("REACT_APP_BACKEND_URL").rstrip("/")
 @pytest.fixture(scope="module")
 def s():
     sess = requests.Session()
-    sess.headers.update({"Content-Type": "application/json"})
+    sess.headers.update({"Content-Type": "application/json", "X-Access-Key": os.environ["TICKET_AGENT_ACCESS_KEY"]})
     return sess
 
 

@@ -5,6 +5,17 @@ def comment_ref(comment: dict, index: int) -> str:
     return f"c{comment.get('id') if comment.get('id') is not None else index}"
 
 
+def attachment_label(a) -> str:
+    """Name, type and size only; Zendesk content URLs carry access tokens and are never sent to the model."""
+    if not isinstance(a, dict):
+        return str(a)
+    name = a.get("file_name") or a.get("filename") or a.get("name") or f"attachment {a.get('id', '')}".strip()
+    meta = [str(a["content_type"])] if a.get("content_type") else []
+    if isinstance(a.get("size"), (int, float)):
+        meta.append(f"{a['size'] / 1024:.0f} KB" if a["size"] >= 1024 else f"{a['size']} B")
+    return f"{name} ({', '.join(meta)})" if meta else name
+
+
 def normalize_comments(ticket: dict) -> list[dict]:
     """Comments in chronological order (stable for equal/missing timestamps), each with a ref."""
     raw = list(ticket.get("comments") or [])
@@ -17,7 +28,7 @@ def normalize_comments(ticket: dict) -> list[dict]:
     out = []
     for n, (orig_index, c) in enumerate(indexed, 1):
         public = c.get("public", True) is not False
-        if requester is not None and c.get("author_id") == requester:
+        if requester is not None and str(c.get("author_id")) == str(requester):
             role = "Customer"
         elif c.get("role"):
             role = str(c["role"]).capitalize()
@@ -27,8 +38,8 @@ def normalize_comments(ticket: dict) -> list[dict]:
             role = "Agent (internal note)"
         out.append({"ref": comment_ref(c, orig_index), "n": n, "role": role, "public": public,
                     "author_id": c.get("author_id"), "created_at": c.get("created_at"),
-                    "body": (c.get("body") or "").strip(),
-                    "attachments": c.get("attachments") or []})
+                    "body": (c.get("body") or c.get("plain_body") or "").strip(),
+                    "attachments": [attachment_label(a) for a in c.get("attachments") or []]})
     return out
 
 
@@ -38,7 +49,7 @@ def format_comment(c: dict, body: str | None = None, part: str = "") -> str:
         head += f" · author {c['author_id']}"
     if part:
         head += f" · {part}"
-    attach = f"\nAttachments: {', '.join(map(str, c['attachments']))}" if c.get("attachments") else ""
+    attach = f"\nAttachments: {'; '.join(c['attachments'])}" if c.get("attachments") else ""
     return f"{head}\n{body if body is not None else c['body']}{attach}"
 
 

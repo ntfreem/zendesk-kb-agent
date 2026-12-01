@@ -38,3 +38,15 @@ User: "I don't think the agent is big enough for docker I mean there not so many
 2. A "don't save" test mode: run a full analyze without writing anything to the database (no ticket_agent_runs row). User wants to "test a real KB query without writing to the database or Zendesk".
 3. Clear warnings when running degraded or on sample data (e.g. vector search unavailable, BM25 falling back from ParadeDB to fulltext, demo instance data), visible in UI and API response — user wants to "tell that the agent is using real Claude and my ParadeDB rather than sample data or stand-in responses".
 4. A code check (not prompt-only) so an ID already supplied by the customer is never asked for again in the suggested solution.
+
+## Round 3 – fixes from user's VM review (user's Claude report)
+1. Raw Zendesk comments rejected: attachments expected as list of strings (backend/ticket_agent/api.py:27) but Zendesk sends objects -> 422. Agent must accept Zendesk/BridgeBot comment shape as-is (attachment objects).
+3. Test page loads Emergent script + PostHog session recorder (frontend/public/index.html) – could capture customer ticket text. Remove for the exported/local build.
+4. pgdata/ (42 MB Postgres data) committed to git – remove from repo, add to .gitignore.
+5. Truncated/long Claude JSON answer (16k output limit) causes uncaught parse error (llm.py:18) -> generic 500 and run not saved. Handle gracefully.
+6. Failing test test_value_match_and_no_supplied: guard misses "Please confirm <hash> is correct" (guard.py:28-35).
+7. backend/.env only loaded for uvicorn server:app, not `python -m ticket_agent serve`; python-dotenv missing from pyproject.toml.
+8. No frontend/.env example – provide REACT_APP_BACKEND_URL guidance/example so local test page works.
+Also from report: pgvector <0.8 makes hnsw.iterative_scan fail silently while health says vector on – make health/warnings reflect real vector failure. Check paradedb.parse/paradedb.score compatibility across ParadeDB versions.
+(Point 2 access key/CORS: pending user decision.)
+Point 2 decision (user): "Access key required on API and test page, calls only from your own sites" – access key required for API (incl. /api/runs) and the test page; CORS restricted to configured own origins instead of *.

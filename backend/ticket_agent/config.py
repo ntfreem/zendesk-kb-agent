@@ -19,6 +19,9 @@ class AgentConfig:
     embed_cache_dir: str = os.environ.get("FASTEMBED_CACHE") or str(
         Path(__file__).resolve().parent.parent / ".cache" / "fastembed")
     runs_table: str = "ticket_agent_runs"
+    # HTTP API only (create_app refuses to start without them); library use doesn't need them.
+    access_key: str = ""
+    cors_origins: str = ""
 
     @classmethod
     def from_env(cls) -> "AgentConfig":
@@ -27,4 +30,6 @@ class AgentConfig:
             anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
             default_model=os.environ.get("TICKET_AGENT_DEFAULT_MODEL") or DEFAULT_MODEL,
             min_similarity=float(os.environ.get("KB_MIN_SIMILARITY") or 0.52),
+            access_key=os.environ.get("TICKET_AGENT_ACCESS_KEY", ""),
+            cors_origins=os.environ.get("CORS_ORIGINS", ""),
         )

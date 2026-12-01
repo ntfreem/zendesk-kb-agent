@@ -11,11 +11,18 @@ class LLMError(Exception):
     pass
 
 
-def _parse_json(text: str) -> dict:
+def _parse_json(text: str, model: str, stop_reason: str | None) -> dict:
     start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise LLMError("Model returned no JSON object")
-    return json.loads(text[start:end + 1])
+    try:
+        if start < 0 or end <= start:
+            raise ValueError("no JSON object in the answer")
+        data = json.loads(text[start:end + 1])
+        if not isinstance(data, dict):
+            raise ValueError("the answer is not a JSON object")
+        return data
+    except ValueError as e:
+        why = " (the answer hit the output token limit and was cut off)" if stop_reason == "max_tokens" else ""
+        raise LLMError(f"{model} returned malformed JSON{why}: {e}") from e
 
 
 class Claude:
@@ -54,7 +61,9 @@ class Claude:
         self.calls.append({"requested_model": model, "response_model": response.model, "request_id": response.id})
         usage = {"input_tokens": getattr(response.usage, "input_tokens", 0) or 0,
                  "output_tokens": getattr(response.usage, "output_tokens", 0) or 0}
-        return {"text": text, "data": _parse_json(text) if schema else None,
+        if response.stop_reason == "max_tokens" and not schema:
+            logger.warning(f"{model} answer was cut off at max_tokens={self.max_tokens}")
+        return {"text": text, "data": _parse_json(text, model, response.stop_reason) if schema else None,
                 "usage": usage, "stop_reason": response.stop_reason, "model": model}
 
     async def close(self) -> None:

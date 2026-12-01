@@ -133,21 +133,29 @@ class TicketAnalysisAgent:
         """Anything that makes this run differ from real Claude + the user's own ParadeDB KB."""
         out = []
         kb = self.kb
-        if kb.bm25_mode != "paradedb":
+        vec = kb.vector_status
+        if kb.bm25_error or kb.bm25_runtime_error:
+            out.append({"code": "bm25_failed", "message": kb.bm25_runtime_error or kb.bm25_error})
+        if kb.bm25_mode != "paradedb" and not kb.bm25_error:
             out.append({"code": "bm25_fallback", "message": "Keyword search is using Postgres full-text ranking, "
                         "not ParadeDB BM25 (no bm25 index on knowledge_chunks). Scores differ from BridgeBot."})
-        if not kb.vector_ready or kb.embedder_status == "failed":
-            out.append({"code": "vector_unavailable", "message": "Vector search is unavailable (no embedding column "
-                        "or the embedding model failed to load); results are keyword-only."})
-        elif kb.embedder_status == "not_loaded":
+        if vec["error"]:
+            out.append({"code": "vector_failed", "message": vec["error"]})
+        elif not vec["ok"]:
+            out.append({"code": "vector_unavailable", "message": "Vector search is unavailable (knowledge_chunks has "
+                        "no embedding column); results are keyword-only."})
+        elif vec["embedder"] == "not_loaded":
             out.append({"code": "vector_loading", "message": "The embedding model is still loading; this run may "
                         "be keyword-only."})
+        if vec["ok"] and not vec["iterative_scan"]:
+            out.append({"code": "pgvector_old", "message": f"pgvector {vec['pgvector_version']} is older than 0.8: "
+                        "iterative HNSW scans are off, so filtered vector search can return fewer matches."})
         if instance_id and kb.pool is not None and kb.bm25_mode != "unavailable":
             counts = await kb.group_counts(instance_id)
             if not counts["parts"]:
                 out.append({"code": "empty_kb", "message": f"Instance '{instance_id}' has no KB entries in this "
                             "database. Every suggested solution will be Needs agent review."})
-            elif kb.vector_ready and counts["embedded_parts"] < counts["parts"]:
+            elif vec["ok"] and counts["embedded_parts"] < counts["parts"]:
                 out.append({"code": "partial_embeddings", "message": f"{counts['parts'] - counts['embedded_parts']} "
                             f"of {counts['parts']} KB parts have no embedding and are found by keyword only."})
             if await kb.count_sources(instance_id, [s["id"] for s in SAMPLE_KB]):
@@ -161,7 +169,9 @@ class TicketAnalysisAgent:
     def database_info(self) -> dict:
         u = urlparse(self.config.database_url)
         return {"host": u.hostname, "port": u.port, "database": (u.path or "/").lstrip("/"),
-                "bm25_mode": self.kb.bm25_mode, "vector_search": self.kb.vector_ready,
+                "bm25_mode": self.kb.bm25_mode, "bm25_syntax": self.kb.bm25_variant[1] if
+                self.kb.bm25_mode == "paradedb" else None, "pg_search_version": self.kb.pg_search_version,
+                "vector_search": self.kb.vector_status["ok"], "vector": self.kb.vector_status,
                 "embedder": self.kb.embedder_status}
 
     async def analyze(self, request: dict) -> dict:
@@ -222,7 +232,7 @@ class TicketAnalysisAgent:
                     "summary_input": summary_debug["input"],
                     "summary_prompt": {"system": summary_debug["system"], "user": summary_debug["user"]},
                     "kb_query": query,
-                    "kb_search": {"bm25_mode": self.kb.bm25_mode, "vector": self.kb.vector_ready,
+                    "kb_search": {"bm25_mode": self.kb.bm25_mode, "vector": self.kb.vector_status["ok"],
                                   "groups": {g: {"candidates": evidence[g]["candidates"],
                                                  "ranked": evidence[g]["ranked"]} for g in KB_DRAFT_GROUPS}},
                     "draft_prompt": draft_prompt,
@@ -232,10 +242,10 @@ class TicketAnalysisAgent:
                                    "total": int((time.monotonic() - t0) * 1000)},
                 },
             }
-        except (ValueError, LLMError) as e:
+        except Exception as e:  # every failed run is logged (unless dry run), then re-raised
             if not request.get("dry_run"):
                 await self._log(run_id, {**request, "model": request.get("model") or self.config.default_model},
-                                None, str(e))
+                                None, f"{type(e).__name__}: {e}" if not isinstance(e, (ValueError, LLMError)) else str(e))
             raise
         if not dry_run:
             await self._log(run_id, request, result, None)
@@ -250,7 +260,7 @@ class TicketAnalysisAgent:
 
     async def search(self, query: str, instance_id: str, linked: list[str]) -> dict:
         evidence = await self.kb.draft_evidence(" ".join(query.split()[:80]), instance_id, linked)
-        return {"query": query, "bm25_mode": self.kb.bm25_mode, "vector": self.kb.vector_ready,
+        return {"query": query, "bm25_mode": self.kb.bm25_mode, "vector": self.kb.vector_status["ok"],
                 "warnings": await self.warnings(instance_id), "database": self.database_info(),
                 "groups": {g: {"label": GROUP_LABELS[g], "entries": evidence[g]["entries"],
                                "candidates": evidence[g]["candidates"], "ranked": evidence[g]["ranked"],
