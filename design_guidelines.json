@@ -1,0 +1,206 @@
+{
+  "theme": {
+    "default_mode": "dark",
+    "mode_toggle_supported": true,
+    "strategy": "Swiss Precision Engineering & Developer Console (Archetype 4 with tactile command-center accents)",
+    "description": "High-contrast, authoritative, deep obsidian & slate slate palette tailored for support engineers, AI operators, and tier-3 support teams. Never muddy or neon; crisp micro-borders, clean typography, monospace telemetry, and structured data density."
+  },
+  "typography": {
+    "fonts": {
+      "display_and_headings": "Outfit, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      "body": "IBM Plex Sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      "code_and_telemetry": "'JetBrains Mono', 'Fira Code', Menlo, Monaco, Consolas, monospace"
+    },
+    "hierarchy": {
+      "hero_or_page_title": "text-2xl sm:text-3xl font-bold tracking-tight text-foreground",
+      "section_heading": "text-lg sm:text-xl font-semibold tracking-tight text-foreground",
+      "subsection_title": "text-sm sm:text-base font-semibold tracking-normal text-foreground",
+      "body_text": "text-sm leading-relaxed text-muted-foreground",
+      "compact_ui": "text-xs font-medium leading-normal",
+      "eyebrow_label": "text-[10px] sm:text-[11px] uppercase font-bold tracking-[0.16em] text-muted-foreground/80",
+      "code_badges": "font-mono text-xs font-medium px-1.5 py-0.5 rounded"
+    },
+    "rules": [
+      "DO NOT use Inter for main headings or titles.",
+      "Never exceed text-3xl for internal console headers to avoid giant marketing slop in a dense tooling interface.",
+      "Headings must use tracking-tight. Overlines/labels must use uppercase and tracking-[0.15em] to tracking-[0.2em].",
+      "Data values (Comment IDs, Token counts, Latency ms, Model versions) must strictly use font-mono."
+    ]
+  },
+  "colors": {
+    "palette_name": "Obsidian Command Console with Semantic Signals",
+    "dark": {
+      "background": "#0c0e12",
+      "surface_base": "#12151c",
+      "surface_card": "#181b24",
+      "surface_card_subtle": "#1e222e",
+      "border": "#282d3d",
+      "border_subtle": "#202534",
+      "foreground": "#f1f3f9",
+      "foreground_muted": "#949db2",
+      "primary": "#3b82f6",
+      "primary_hover": "#2563eb",
+      "primary_fg": "#ffffff",
+      "accent_cyan": "#06b6d4",
+      "accent_amber": "#f59e0b",
+      "accent_rose": "#f43f5e",
+      "accent_emerald": "#10b981",
+      "accent_violet": "#8b5cf6"
+    },
+    "light": {
+      "background": "#f8f9fc",
+      "surface_base": "#ffffff",
+      "surface_card": "#ffffff",
+      "surface_card_subtle": "#f1f3f7",
+      "border": "#e2e6ee",
+      "border_subtle": "#eceff5",
+      "foreground": "#0f172a",
+      "foreground_muted": "#526079",
+      "primary": "#2563eb",
+      "primary_hover": "#1d4ed8",
+      "primary_fg": "#ffffff"
+    },
+    "semantic_signal_colors": {
+      "resolved_badge": "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20",
+      "current_issue_badge": "bg-amber-500/10 text-amber-400 border border-amber-500/20",
+      "unverified_badge": "bg-rose-500/10 text-rose-400 border border-rose-500/20",
+      "needs_review_banner": "bg-rose-950/40 border border-rose-600/40 text-rose-200",
+      "kb_group_faqs": "border-blue-500/30 bg-blue-500/5 text-blue-400",
+      "kb_group_past_tickets": "border-violet-500/30 bg-violet-500/5 text-violet-400",
+      "kb_group_web": "border-cyan-500/30 bg-cyan-500/5 text-cyan-400",
+      "kb_group_docs": "border-emerald-500/30 bg-emerald-500/5 text-emerald-400",
+      "excluded_source": "opacity-60 line-through bg-zinc-900 border-dashed border-zinc-700 text-zinc-400"
+    },
+    "contrast_rule": "Maintain APCA-compliant contrast (>4.5:1 for body copy). Interactive buttons must never rely on color inheritance on hover."
+  },
+  "layout_and_grids": {
+    "architecture_mode": "Command Studio (Dense 3-tier console layout with top command bar and tabbed execution views)",
+    "container": "w-full max-w-[1720px] mx-auto px-4 sm:px-6 py-4 flex flex-col min-h-screen",
+    "top_command_bar": {
+      "height": "h-14 sm:h-16",
+      "description": "Fixed or sticky header with crystal glass background (bg-[#12151c]/90 backdrop-blur-md border-b border-[#282d3d]), agent identity badge, status indicator, model selector dropdown, instance selector, quick sample ticket loader, and primary RUN ANALYSIS action button."
+    },
+    "operator_split_layout": {
+      "mode": "2-column split (Left: Ticket Thread / Input & Configuration, Right: Agent Cognitive Output & Debug telemetry) with collapsible inspector",
+      "left_column": "w-full lg:w-[42%] flex flex-col gap-4",
+      "right_column": "w-full lg:w-[58%] flex flex-col gap-4"
+    },
+    "key_panels": {
+      "panel_input": "Card-based workspace allowing JSON ticket payload paste, file upload, or Quick Query mode (single customer message), with sample presets (e.g., 'Multi-turn Payment Bug chunked', 'API Rate-Limit + Correction', 'Enterprise SAML mismatch', 'Hardware Warranty Edge Case').",
+      "panel_ticket_understanding": "Cognitive decomposition displaying Resolved Issues, Current Active Issue, Unverified Items, Key Facts with comment references (e.g., [#c2], [#c5]), and Conflicts/Corrections detected.",
+      "panel_summary": "Executive briefing breakdown: What happened, Where things stand now, and Pending action items.",
+      "panel_solution": "Suggested Solution with direct action bullets, or prominent 'NEEDS AGENT REVIEW' banner with rationale if confidence or KB coverage is insufficient.",
+      "panel_sources": "Grouped into 4 distinct priority tiers (1. FAQs & Tech Notes, 2. Past Ticket Solutions, 3. Web Pages, 4. Official Documents) + Excluded Linked Sources pill container.",
+      "panel_debug_tabs": "Developer inspect mode tabs: Summary Input payload, KB search query & raw BM25/Vector scores, Final Prompt template, Structured Ticket Understanding JSON, and Execution Latency/Token trace.",
+      "modal_or_view_kb_health": "Knowledge Base status view showing Vector DB connectivity, BM25 keyword index state, embedding model info, total entry counts per group, and interactive KB entry browser with search & filter."
+    }
+  },
+  "component_hierarchy_and_paths": {
+    "root_app": "/app/frontend/src/App.js",
+    "suggested_components": [
+      {
+        "name": "HeaderCommandBar",
+        "path": "/app/frontend/src/components/HeaderCommandBar.js",
+        "description": "Top utility bar with agent brand, health pulse, model selector, persona selector, run button, and quick navigation (Agent Operator, KB Explorer, Run History)."
+      },
+      {
+        "name": "TicketInputWorkspace",
+        "path": "/app/frontend/src/components/TicketInputWorkspace.js",
+        "description": "Left workbench with tabs: 'JSON Thread Paste', 'Quick Query Mode', and 'Ticket Inspector / Chronological Comments List' with sample presets."
+      },
+      {
+        "name": "RequestSettingsDrawer",
+        "path": "/app/frontend/src/components/RequestSettingsDrawer.js",
+        "description": "Flyout or accordion controls for instance_id, Anthropic model (Claude 3.5 Sonnet, Haiku 3.5, Opus 3), persona selection, custom instructions textarea, linked_source_ids input, and optional API key override."
+      },
+      {
+        "name": "TicketUnderstandingCard",
+        "path": "/app/frontend/src/components/TicketUnderstandingCard.js",
+        "description": "Structured facts grid separating Resolved, Current Active, Unverified, and Key Facts with clickable [#c-id] comment badges that highlight comments in the left viewer."
+      },
+      {
+        "name": "SummaryAndSolutionView",
+        "path": "/app/frontend/src/components/SummaryAndSolutionView.js",
+        "description": "Two primary narrative cards: 'Situation Summary' and 'Suggested Solution' with copy draft button, thumbs feedback, or 'Needs Agent Review' alert banner."
+      },
+      {
+        "name": "SourcesConsideredGrid",
+        "path": "/app/frontend/src/components/SourcesConsideredGrid.js",
+        "description": "Priority source tiles organized into FAQs & Tech Notes, Past Tickets, Web, and Documents, plus an 'Excluded Linked Entries' tag bar with explanation tooltips."
+      },
+      {
+        "name": "DebugInspectorTabs",
+        "path": "/app/frontend/src/components/DebugInspectorTabs.js",
+        "description": "Bottom or side drawer tabs: Summary Input, KB Search Query, Final Claude Prompt, Structured Understanding, and Raw JSON payload."
+      },
+      {
+        "name": "KbHealthAndBrowserModal",
+        "path": "/app/frontend/src/components/KbHealthAndBrowserModal.js",
+        "description": "Knowledge Base management dialog/view showing DB status, BM25 mode, Embeddings index status, group entry tallies, and filterable KB entries table."
+      },
+      {
+        "name": "RunHistoryDrawer",
+        "path": "/app/frontend/src/components/RunHistoryDrawer.js",
+        "description": "Chronological audit log of previous agent runs with status pill, ticket ID, timestamp, and instant reload capability."
+      }
+    ]
+  },
+  "visual_enhancers_and_micro_details": {
+    "borders": "1px solid #282d3d (dark) or #e2e6ee (light), crisp corners (rounded-lg / 8px max) to convey precision instrumentation.",
+    "monospaced_telemetry": "Small metrics ribbons showing 'Tokens: In 1,420 | Out 380', 'Latency: 920ms', 'Chunking: 3 passes merged', 'Confidence: 94%'.",
+    "citation_interaction": "Clicking a fact citation tag like `[#c4]` smoothly scrolls and highlights comment #4 in the ticket thread panel with a brief amber flash animation.",
+    "empty_and_loading_states": {
+      "loading_skeleton": "Multi-stage stepper during analysis: 'Chunking ticket thread...' -> 'Extracting facts & resolving conflicts...' -> 'Searching 4-group KB...' -> 'Synthesizing verified solution draft...'",
+      "empty_state": "Clean diagrammatic illustration showing the input-to-cognition pipeline with 'Load Sample Ticket' quick CTA."
+    }
+  },
+  "test_id_conventions": {
+    "rule": "Every interactive and critical informational element MUST have a descriptive kebab-case data-testid.",
+    "examples": [
+      "run-analysis-button",
+      "model-select-dropdown",
+      "persona-select-dropdown",
+      "ticket-input-textarea",
+      "load-sample-ticket-button",
+      "tab-json-input",
+      "tab-quick-query",
+      "tab-thread-preview",
+      "resolved-issues-list",
+      "current-issue-panel",
+      "unverified-items-list",
+      "key-facts-container",
+      "summary-content-text",
+      "solution-draft-text",
+      "needs-agent-review-alert",
+      "copy-solution-button",
+      "source-group-faqs",
+      "source-group-past-tickets",
+      "source-group-web",
+      "source-group-docs",
+      "excluded-sources-container",
+      "debug-tab-summary-input",
+      "debug-tab-kb-query",
+      "debug-tab-final-prompt",
+      "debug-tab-raw-json",
+      "kb-health-status-button",
+      "kb-entry-search-input",
+      "run-history-toggle-button"
+    ]
+  },
+  "mock_and_integration_notes": {
+    "api_readiness": "Frontend must handle both active backend FastAPI calls (`/api/analyze`, `/api/kb/status`, `/api/kb/entries`, `/api/runs`) AND graceful fallback with rich built-in simulated data if backend endpoint is cold.",
+    "highlight_rule": "Whenever running in mock/demo fallback mode, clearly indicate with a subtle badge 'SIMULATION / DEMO MODE' in the status bar so operators understand data provenance."
+  },
+  "UNIVERSAL_GUIDELINES_FOR_MAIN_AGENT": [
+    "Avoid generic centered layouts, simplistic gradients, and uniform styling.",
+    "Dark colors look good when used independently without gradients. DO NOT use dark colors as gradients.",
+    "Create depth through layered design elements with z-index hierarchy and subtle 1px border contrast.",
+    "Use glass-morphism effects with backdrop filters (12-24px blur) for sticky navbars and modal headers, but NEVER make content background completely transparent.",
+    "Do NOT apply universal transition (`transition: all`). Always add transitions for specific interactive elements like opacity and transform.",
+    "Do NOT center align the app container (`.App { text-align: center; }`). Keep dense left-aligned analytical hierarchies.",
+    "Use modern button styles (clean rounded-md, tactile press state, subtle border glow).",
+    "NEVER use cartoon AI assistant Emoji characters (🤖, 🧠, 💭, 💡, 🔮) as system icons. Use crisp Lucide icons (Cpu, GitBranch, Layers, ShieldCheck, Terminal, Compass, Search, FileText).",
+    "All interactive elements MUST have a data-testid attribute.",
+    "Use sonner for user toasts (e.g., 'Draft copied to clipboard', 'Analysis completed in 1.1s')."
+  ]
+}

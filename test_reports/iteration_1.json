@@ -1,0 +1,38 @@
+{
+  "summary": "First test run of BridgeBot Ticket Analysis Agent. Backend: 16/16 pytest API tests pass (health, KB search 4 groups + linked_not_sent + linked flag, kb status/entries with group/q filters and 422 on invalid group, samples=3, analyze validation 422s, no-key 424 with exact message, failed runs logged with error and no api_key stored even when a bad key is passed, 404 run). Offline pipeline test passes (3 chunked passes, sources per group, Office holiday schedule in linked_not_sent, 7 calls). Odd KB queries (only stopwords, punctuation/tsquery operators, non-Latin) return 200. Frontend: Operator (sample loading, thread preview with refs/roles, model select, persona/api-key accordions, run -> analysis-error-alert, invalid JSON -> ticket-json-error + toast, Query tab), KB page (counts, filters, entry search, empty state, search tester), Runs page (table, Open -> operator restores the request and error) all work. One confirmed frontend crash. Real LLM result rendering not tested (no Anthropic key).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/analyze -> ticket_agent_runs", "issue": "When the request leaves out model, the run row stores model=NULL (RunStore.save uses request.get('model')) even though the default claude-sonnet-5-5 was used, so the Runs table shows an empty Model column for failed runs."},
+      {"endpoint": "POST /api/analyze", "issue": "Validation errors raised inside the agent (unsupported model, empty ticket) get saved as error runs, but Pydantic 422s (missing ticket/query, chunk_chars out of range) do not. This is inconsistent and adds noise to the audit log."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "ThreadPreview.clientComments (Operator)", "issue": "The whole app crashes ('raw.map is not a function', runtime error screen) when the ticket JSON is valid but comments is not an array, e.g. {\"comments\":\"oops\"}. A null entry such as comments:[null] fails the same way (c.id on null). The crash happens while typing, before Run is clicked. Fix: guard with Array.isArray(ticket.comments) and filter out non-object entries, or add an error boundary.", "selector": "[data-testid='ticket-input-textarea']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Operator", "issues": ["analysis-error-alert renders at the top of the right column. After the operator scrolls down to the Run button (left column), the alert is off-screen and the right column looks empty. Scroll it into view or also show a toast."]},
+      {"screen": "KB search tester", "issues": ["'1 candidates' is grammatically wrong. Also, candidates counts parts while the list shows sources (Documents: 2 candidates, 1 entry), which can confuse operators."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_ticket_agent_api.py", "/app/backend/tests/test_pipeline_offline.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "Guard clientComments in ThreadPreview.js against non-array or null comments so the app cannot crash",
+    "Store the resolved model (default) in the run log for failed runs",
+    "Scroll analysis-error-alert into view (or toast) when a run fails",
+    "Optional: decide whether validation failures belong in the run log, then handle both kinds of 422 the same way"
+  ],
+  "critical_code_review_comments": [
+    "RunStore.save stores request.get('model') instead of the resolved model when an error happens",
+    "agent._log swallows every exception silently (except: pass), so run-log write failures are invisible. Log them at least.",
+    "No endpoint to delete runs. Test runs pile up in ticket_agent_runs (I cleaned mine up with SQL by id)."
+  ],
+  "updated_files": ["/app/backend/tests/test_ticket_agent_api.py"],
+  "success_rate": {"backend": "100% (16/16 + offline pipeline)", "frontend": "95% (all requested flows pass; 1 crash on malformed comments)"},
+  "seed_data_creation": "None. The 8 ticket_agent_runs rows I created were deleted by id.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "No auth. Local PG at postgresql://postgres@localhost:5432/bridgebot_kb, instance 'demo' (4 knowledge, 1 ticket_solution, 2 urls, 1 document, 9 parts). Run the API tests with REACT_APP_BACKEND_URL exported: pytest tests/test_ticket_agent_api.py. These tests write TEST_* rows to ticket_agent_runs, so delete them by id afterwards. There is no Anthropic key, so the summary/solution/understanding/sources/debug panels were never rendered with real data."
+}

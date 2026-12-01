@@ -1,0 +1,185 @@
+"""Ticket analysis agent: one account of the full ticket -> summary + KB-backed suggested solution."""
+import asyncio
+import json
+import logging
+import time
+import uuid
+
+from . import prompts
+from .config import AgentConfig
+from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KnowledgeBase
+from .llm import Claude, LLMError
+from .store import RunStore
+from .thread import chunk_thread, normalize_comments, thread_text
+
+NEEDS_REVIEW = "Needs agent review"
+logger = logging.getLogger("ticket_agent")
+
+
+class TicketAnalysisAgent:
+    def __init__(self, config: AgentConfig):
+        self.config = config
+        self.kb = KnowledgeBase(config)
+        self.runs: RunStore | None = None
+
+    async def initialize(self) -> None:
+        await self.kb.init()
+        self.runs = RunStore(self.kb.pool, self.config.runs_table)
+        await self.runs.init()
+
+    async def close(self) -> None:
+        await self.kb.close()
+
+    def _model(self, requested: str | None) -> str:
+        model = requested or self.config.default_model
+        if model not in self.config.allowed_models:
+            raise ValueError(f"Unsupported model {model!r}; allowed: {', '.join(self.config.allowed_models)}")
+        return model
+
+    @staticmethod
+    def _ticket(request: dict) -> dict:
+        ticket = dict(request.get("ticket") or {})
+        if not ticket.get("comments") and not ticket.get("description") and request.get("query"):
+            ticket = {"subject": ticket.get("subject") or "", "requester_id": "customer",
+                      "comments": [{"id": 1, "author_id": "customer", "public": True, "body": request["query"]}]}
+        return ticket
+
+    async def build_understanding(self, llm: Claude, model: str, ticket: dict, chunk_chars: int) -> tuple:
+        comments = normalize_comments(ticket)
+        full = thread_text(comments)
+        chunks = [{"refs": [c["ref"] for c in comments], "text": full}] if len(full) <= chunk_chars \
+            else chunk_thread(comments, chunk_chars)
+        carried, passes = None, []
+        for k, chunk in enumerate(chunks, 1):
+            note = prompts.FIRST_CHUNK_NOTE if len(chunks) == 1 else prompts.CHUNK_NOTE.format(k=k, n=len(chunks))
+            system = prompts.UNDERSTANDING_SYSTEM.replace("{chunk_note}", note)
+            user = prompts.understanding_user(ticket.get("subject"), ticket.get("status"),
+                                              carried if len(chunks) > 1 else None, chunk["text"])
+            started = time.monotonic()
+            out = await llm.complete(model, system, user, prompts.UNDERSTANDING_SCHEMA)
+            carried = {**prompts.EMPTY_UNDERSTANDING, **out["data"]}
+            passes.append({"chunk": k, "of": len(chunks), "refs": chunk["refs"], "chars": len(chunk["text"]),
+                           "system": system, "user": user, "output": carried, "usage": out["usage"],
+                           "ms": int((time.monotonic() - started) * 1000)})
+        return carried or dict(prompts.EMPTY_UNDERSTANDING), passes, full, comments
+
+    @staticmethod
+    def kb_query(understanding: dict) -> str:
+        query = (understanding.get("kb_search_query") or "").strip() or understanding["current_issue"]["text"]
+        return " ".join(query.split()[:80])
+
+    async def summarize(self, llm, model, ticket, understanding, request) -> tuple[str, dict]:
+        summary_input = {"subject": ticket.get("subject"), "status": ticket.get("status"),
+                         "ticket_account": understanding}
+        system = prompts.SUMMARY_SYSTEM + prompts.settings_prompt(
+            request.get("persona"), request.get("bot_name"), request.get("summary_instructions"), "summary")
+        user = json.dumps(summary_input, indent=1)
+        out = await llm.complete(model, system, user)
+        return out["text"], {"input": summary_input, "system": system, "user": user, "usage": out["usage"]}
+
+    async def suggest(self, llm, model, ticket, understanding, evidence, request) -> tuple[dict, dict]:
+        system = prompts.DRAFT_SYSTEM + prompts.settings_prompt(
+            request.get("persona"), request.get("bot_name"), request.get("custom_instructions"), "draft")
+        draft_input = {
+            "subject": ticket.get("subject"),
+            "ticket_account": {k: understanding.get(k) for k in (
+                "current_issue", "unverified", "provided_by_customer", "conflicts", "corrections",
+                "key_facts", "resolved_issues")},
+            "workspace_knowledge": evidence["knowledge"]["context"],
+            "ticket_solutions": evidence["ticket_solutions"]["context"],
+            "web_pages": evidence["urls"]["context"],
+            "documents": evidence["documents"]["context"],
+        }
+        user = json.dumps(draft_input, indent=1)
+        prompt = {"system": system, "user": user, "sent": False}
+        if not understanding["current_issue"].get("has_open_issue"):
+            return {"status": "needs_agent_review", "draft": NEEDS_REVIEW,
+                    "reason": "The ticket account has no open issue to solve."}, prompt
+        if not any(evidence[g]["entries"] for g in KB_DRAFT_GROUPS):
+            return {"status": "needs_agent_review", "draft": NEEDS_REVIEW,
+                    "reason": "No knowledge base entry matched the current issue."}, prompt
+        out = await llm.complete(model, system, user, prompts.DRAFT_SCHEMA)
+        data = out["data"]
+        if data.get("status") != "supported":
+            data = {"status": "needs_agent_review", "draft": NEEDS_REVIEW, "reason": data.get("reason") or ""}
+        return data, {**prompt, "sent": True, "usage": out["usage"]}
+
+    async def analyze(self, request: dict) -> dict:
+        """Each request is independent. Returns understanding, summary, solution, sources and debug."""
+        run_id = str(uuid.uuid4())
+        t0 = time.monotonic()
+        try:
+            model = self._model(request.get("model"))
+            instance_id = (request.get("instance_id") or "").strip()
+            if not instance_id:
+                raise ValueError("instance_id is required")
+            ticket = self._ticket(request)
+            if not normalize_comments(ticket):
+                raise ValueError("The ticket has no comments, description or query to analyze")
+            llm = Claude(request.get("api_key") or self.config.anthropic_api_key, self.config.max_tokens)
+            chunk_chars = int(request.get("chunk_chars") or self.config.chunk_chars)
+            try:
+                understanding, passes, full, comments = await self.build_understanding(
+                    llm, model, ticket, max(2000, chunk_chars))
+                t1 = time.monotonic()
+                query = self.kb_query(understanding)
+                summary_task = asyncio.create_task(self.summarize(llm, model, ticket, understanding, request))
+                evidence = await self.kb.draft_evidence(query, instance_id, request.get("linked_source_ids") or []) \
+                    if query else {g: {"context": "", "entries": [], "candidates": 0, "ranked": []}
+                                   for g in KB_DRAFT_GROUPS} | {"linked_not_sent": []}
+                t2 = time.monotonic()
+                solution, draft_prompt = await self.suggest(llm, model, ticket, understanding, evidence, request)
+                summary, summary_debug = await summary_task
+            finally:
+                await llm.close()
+            usage = [p["usage"] for p in passes] + [summary_debug["usage"]] + \
+                    ([draft_prompt["usage"]] if draft_prompt.get("usage") else [])
+            result = {
+                "run_id": run_id, "model": model, "instance_id": instance_id,
+                "ticket_id": ticket.get("id"),
+                "understanding": understanding,
+                "summary": summary,
+                "solution": solution,
+                "sources": {**{g: evidence[g]["entries"] for g in KB_DRAFT_GROUPS},
+                            "linked_not_sent": evidence["linked_not_sent"]},
+                "source_groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}
+                                  for i, g in enumerate(KB_DRAFT_GROUPS, 1)],
+                "debug": {
+                    "comments": comments,
+                    "thread_text": full,
+                    "chunked": len(passes) > 1, "chunk_chars": chunk_chars,
+                    "understanding_passes": passes,
+                    "summary_input": summary_debug["input"],
+                    "summary_prompt": {"system": summary_debug["system"], "user": summary_debug["user"]},
+                    "kb_query": query,
+                    "kb_search": {"bm25_mode": self.kb.bm25_mode, "vector": self.kb.vector_ready,
+                                  "groups": {g: {"candidates": evidence[g]["candidates"],
+                                                 "ranked": evidence[g]["ranked"]} for g in KB_DRAFT_GROUPS}},
+                    "draft_prompt": draft_prompt,
+                    "usage": {"input_tokens": sum(u["input_tokens"] for u in usage),
+                              "output_tokens": sum(u["output_tokens"] for u in usage), "calls": len(usage)},
+                    "timings_ms": {"understanding": int((t1 - t0) * 1000), "kb_search": int((t2 - t1) * 1000),
+                                   "total": int((time.monotonic() - t0) * 1000)},
+                },
+            }
+        except (ValueError, LLMError) as e:
+            await self._log(run_id, {**request, "model": request.get("model") or self.config.default_model},
+                            None, str(e))
+            raise
+        await self._log(run_id, request, result, None)
+        return result
+
+    async def _log(self, run_id, request, result, error) -> None:
+        if self.runs:
+            try:
+                await self.runs.save(run_id, request, result, error)
+            except Exception as e:
+                logger.warning(f"Couldn't save run {run_id}: {e}")
+
+    async def search(self, query: str, instance_id: str, linked: list[str]) -> dict:
+        evidence = await self.kb.draft_evidence(" ".join(query.split()[:80]), instance_id, linked)
+        return {"query": query, "bm25_mode": self.kb.bm25_mode, "vector": self.kb.vector_ready,
+                "groups": {g: {"label": GROUP_LABELS[g], "entries": evidence[g]["entries"],
+                               "candidates": evidence[g]["candidates"], "ranked": evidence[g]["ranked"],
+                               "context": evidence[g]["context"]} for g in KB_DRAFT_GROUPS},
+                "linked_not_sent": evidence["linked_not_sent"]}

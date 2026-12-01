@@ -1,0 +1,52 @@
+# PRD: BridgeBot Ticket Analysis Agent
+
+## Original problem
+Read /app/memory/product/requirements.md and build it. The requirements describe a standalone, modular agent (similar to gridscan-api-agent) that BridgeBot or another app calls. It reads the full ticket into one account, then produces both a summary and a KB-backed suggested solution, or "Needs agent review". It reuses BridgeBot's 4-group KB retrieval and exposes debug data. There is no authentication.
+
+## User choices (2026-12-01)
+- **Database:** local Postgres with pgvector for the preview, with BM25 falling back to full-text search. The user's own ParadeDB is supported by setting `DATABASE_URL`.
+- **Anthropic key:** the user's own, via `ANTHROPIC_API_KEY` or `api_key` per request.
+- **Request inputs:**
+  - `linked_source_ids` comes from the caller.
+  - Tickets use BridgeBot's shape.
+  - Models are haiku, sonnet or opus 5.5 (Sonnet is the default).
+- **Packaging:** gridscan-style, as a pip module with a CLI.
+
+## Architecture
+- `/app/backend/ticket_agent/` is a pip-installable package (`pyproject.toml` lives in `/app/backend`). It contains:
+  - `config`
+  - `kb` (a port of BridgeBot retrieval)
+  - `thread` (ordering and chunking)
+  - `prompts`
+  - `llm` (official anthropic SDK, single-shot)
+  - `agent` (the pipeline)
+  - `store` (`ticket_agent_runs` table in Postgres)
+  - `api` (FastAPI app, `/api/*`)
+  - `cli` (asks for the DB string and key)
+  - `seed` and `samples`
+- `/app/backend/server.py` just creates the package's app.
+- The React test UI has three pages:
+  - Operator: input, settings, summary, solution, ticket account with ref badges, sources, and debug tabs.
+  - KB explorer.
+  - Run history.
+- Local DB: `/app/scripts/local_pg.sh` installs Postgres 15 and builds pgvector 0.8.0. Data lives in `/app/pgdata`, and the script must be re-run after a pod restart.
+
+## Implemented (2026-12-01)
+- **Reading the thread:**
+  - Comments are read in chronological order and get `[c<id>]` refs.
+  - Long threads are read in chunks, and the account is carried forward between them.
+  - The structured account covers resolved / current / unverified items, provided_by_customer, corrections, conflicts, key_facts and kb_search_query.
+- **Shared account:** the summary and the solution are both written from that same account.
+- **Needs agent review:** the agent stops without asking questions when there is no open issue, no KB match, or the model can't support a fix.
+- **BridgeBot retrieval:**
+  - 4 groups with their budgets, plus hybrid BM25/vector search with RRF and the priority boost.
+  - Linked-entry boost, extra slots and exclusions.
+  - Past ticket solutions are sent as paired description and solution.
+- **Debug output:** prompts, summary input, KB query with per-part scores, full history, tokens and timings.
+- Runs are logged without storing API keys. The offline pipeline test is `backend/tests/test_pipeline_offline.py`.
+
+## Backlog
+- P0: The user adds `ANTHROPIC_API_KEY` and validates real LLM output on the NIGHT/ADA sample.
+- P1: Connect the user's ParadeDB via `DATABASE_URL`, and add a BridgeBot client snippet to discord-pro.
+- P1: API auth (shared secret) when needed.
+- P2: Delete-runs endpoint, run comparison view, effort parameter, an evaluation set of tricky tickets.

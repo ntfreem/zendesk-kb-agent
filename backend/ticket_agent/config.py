@@ -1,0 +1,29 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+ALLOWED_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
+DEFAULT_MODEL = "claude-sonnet-5-5"
+
+
+@dataclass
+class AgentConfig:
+    database_url: str
+    anthropic_api_key: str = ""
+    default_model: str = DEFAULT_MODEL
+    allowed_models: tuple = ALLOWED_MODELS
+    # Threads longer than this are read in chronological chunks of about this size.
+    chunk_chars: int = 16000
+    max_tokens: int = 16000
+    min_similarity: float = 0.52
+    embed_cache_dir: str = str(Path(__file__).resolve().parent.parent / ".cache" / "fastembed")
+    runs_table: str = "ticket_agent_runs"
+
+    @classmethod
+    def from_env(cls) -> "AgentConfig":
+        return cls(
+            database_url=os.environ["DATABASE_URL"],
+            anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
+            default_model=os.environ.get("TICKET_AGENT_DEFAULT_MODEL") or DEFAULT_MODEL,
+            min_similarity=float(os.environ.get("KB_MIN_SIMILARITY") or 0.52),
+        )
