@@ -132,8 +132,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         request = body.model_dump()
         if not body.ticket and not body.query.strip():
             raise HTTPException(422, "Provide a ticket or a query")
+        a = await agent()  # outside the try: a database outage stays a 424, not a 500
         try:
-            return await (await agent()).analyze(request)
+            return await a.analyze(request)
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         except LLMError as e:

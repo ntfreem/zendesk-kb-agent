@@ -16,6 +16,10 @@ def attachment_label(a) -> str:
     return f"{name} ({', '.join(meta)})" if meta else name
 
 
+CUSTOMER_ROLES = frozenset({"customer", "end-user", "enduser", "requester"})
+AGENT_ROLES = frozenset({"agent", "admin", "administrator"})
+
+
 def normalize_comments(ticket: dict) -> list[dict]:
     """Comments in chronological order (stable for equal/missing timestamps), each with a ref."""
     raw = list(ticket.get("comments") or [])
@@ -28,8 +32,13 @@ def normalize_comments(ticket: dict) -> list[dict]:
     out = []
     for n, (orig_index, c) in enumerate(indexed, 1):
         public = c.get("public", True) is not False
+        given = str(c.get("role") or "").strip().lower().replace("_", "-").replace(" ", "-")
         if requester is not None and str(c.get("author_id")) == str(requester):
             role = "Customer"
+        elif given in CUSTOMER_ROLES:  # Zendesk "end-user" (CCs, second addresses), or BridgeBot "customer"
+            role = "Customer"
+        elif given in AGENT_ROLES:  # Zendesk "agent"/"admin"
+            role = "Agent"
         elif c.get("role"):
             role = str(c["role"]).capitalize()
         else:

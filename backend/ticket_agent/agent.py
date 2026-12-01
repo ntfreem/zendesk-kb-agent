@@ -117,6 +117,10 @@ class TicketAnalysisAgent:
             if still:
                 check["removed_sentences"] = still
                 data["draft"] = guard.strip_violations(data["draft"], still)
+                if not data["draft"].strip():  # nothing usable left after removing the re-requests
+                    data = {"status": "needs_agent_review", "draft": NEEDS_REVIEW,
+                            "reason": "Every sentence of the draft re-requested information the customer "
+                                      "already supplied, so it was removed."}
         check["passed"] = not guard.violations(data["draft"], supplied)
         data["id_check"] = {"passed": check["passed"], "retried": check["retried"],
                             "removed": len(check["removed_sentences"])}
@@ -188,6 +192,7 @@ class TicketAnalysisAgent:
                 raise ValueError("The ticket has no comments, description or query to analyze")
             llm = Claude(request.get("api_key") or self.config.anthropic_api_key, self.config.max_tokens)
             chunk_chars = int(request.get("chunk_chars") or self.config.chunk_chars)
+            summary_task = None
             try:
                 understanding, passes, full, comments = await self.build_understanding(
                     llm, model, ticket, max(2000, chunk_chars))
@@ -202,6 +207,9 @@ class TicketAnalysisAgent:
                                                             comments)
                 summary, summary_debug = await summary_task
             finally:
+                if summary_task is not None and not summary_task.done():  # draft step failed: stop the summary
+                    summary_task.cancel()
+                    await asyncio.gather(summary_task, return_exceptions=True)
                 await llm.close()
             dry_run = bool(request.get("dry_run"))
             usage = [p["usage"] for p in passes] + [summary_debug["usage"]] + \
