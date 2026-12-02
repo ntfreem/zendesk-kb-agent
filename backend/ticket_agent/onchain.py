@@ -1,8 +1,10 @@
 """Live Cardano lookups through the GridScan agent for addresses the customer supplied.
 
-When GRIDSCAN_AGENT_URL is set, every Cardano mainnet address that a customer wrote in the ticket and that passed
+When GRIDSCAN_AGENT_URL is set, every Cardano mainnet address that a customer wrote in the ticket (in their own
+comments, or in their lines of a chat transcript) and that passed
 the address check (addresses.py) is sent to the GridScan agent (a separate service on this server that answers
-questions with the Gridscan API). Only one thing is asked: its NIGHT receipts (among its 50 most recent transactions).
+questions with the Gridscan API). Only one thing is asked: its NIGHT receipts among its TX_WINDOW most recent
+transactions, with the exact API calls spelled out so it fits in the GridScan agent's few rounds of calls.
 The answer is parsed in code, the latest receipt is chosen in code into one fixed line ("Latest NIGHT receipt: ..." or "No NIGHT
 received"), which is appended to both the summary and the suggested solution. Lookups run while the thread is read.
 
@@ -24,10 +26,19 @@ LOOKUP_TIMEOUT = 240.0  # the GridScan agent chains several API calls and model 
 HEALTH_TIMEOUT = 5.0
 
 NIGHT_UNIT = "0691b2fecca1ac4f53cb6dfb00b7013e561d1f34403b957cbb5af1fa4e49474854"
+# Transactions checked per address. The transactions list only shows ADA, so each one's details are fetched;
+# the GridScan agent allows 6 rounds of API calls per question, so all of them are fetched in a single round.
+TX_WINDOW = 20
+OUT_OF_ROUNDS = "couldn't complete the analysis"  # the GridScan agent's reply when it runs out of rounds
 
 QUESTION = """For Cardano mainnet address {address}: list every transaction in which this address received NIGHT \
-(asset unit {night_unit}), looking at up to its 50 most recent transactions. Use only data the API returns.
-Reply with only these lines and nothing else:
+(asset unit {night_unit}), among its {window} most recent transactions. Use only data the API returns.
+Make exactly these API calls, in this order:
+1. GET /api/addresses/{address}/transactions with order=desc and count={window} (newest first; the default order \
+is oldest first, so order=desc is required).
+2. In one single round, GET /api/txs/<hash>/utxos for every transaction from step 1 at once (all in parallel, \
+not one by one). A transaction is a NIGHT receipt when an output to this address contains the NIGHT unit.
+Then reply with only these lines and nothing else:
 - one line per NIGHT receipt, in any order:
 NIGHT receipt: block_time=<raw block_time integer> | <NIGHT amount this address received in that tx, as \
 quantity_display> | <full tx hash>
@@ -77,6 +88,8 @@ def parse_receipt(reply: str) -> tuple[dict | None, str | None]:
         return {"received": True, **latest, "receipts": len({r["tx"] for r in receipts})}, None
     if not receipts and not bad and _NONE.search(reply):
         return {"received": False}, None
+    if OUT_OF_ROUNDS in reply:
+        return None, "GridScan agent ran out of API-call rounds"
     if m := _PROBLEM.search(reply):
         return None, f"GridScan agent couldn't check: {m.group(1).strip()[:300]}"
     return None, "GridScan agent's answer wasn't in the expected form"
@@ -88,19 +101,20 @@ def night_line(result: dict) -> str:
     if not result["ok"] or not night:
         return f"NIGHT not checked ({result['error']})"
     if not night["received"]:
-        return "No NIGHT received"
+        return f"No NIGHT received (in its last {TX_WINDOW} transactions)"
     return f"Latest NIGHT receipt: {night['amount']} on {night['date']} (tx {night['tx']})"
 
 
 def addresses_to_check(comments: list[dict]) -> list[str]:
-    """Valid Cardano mainnet addresses from customer comments, first seen first, at most MAX_ADDRESSES."""
+    """Valid Cardano mainnet addresses the customer wrote, first seen first, at most MAX_ADDRESSES: from the
+    customer's comments, and from the customer's own lines in chat transcripts (posted by Zendesk's system user)."""
     out: list[str] = []
     for c in comments:
-        if c.get("role") != "Customer":
-            continue
+        from_customer = c.get("role") == "Customer"
+        chat = set(c.get("customer_chat_addresses") or [])
         for check in c.get("address_checks") or []:
-            if (check["chain"] == "Cardano" and check["ok"] and "mainnet" in check["detail"]
-                    and check["address"] not in out):
+            if ((from_customer or check["address"] in chat) and check["chain"] == "Cardano" and check["ok"]
+                    and "mainnet" in check["detail"] and check["address"] not in out):
                 out.append(check["address"])
     return out[:MAX_ADDRESSES]
 
@@ -111,7 +125,7 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient) -> dict:
               "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
     try:
         response = await client.post(f"{url}/api/chat", json={
-            "message": QUESTION.format(address=address, night_unit=NIGHT_UNIT),
+            "message": QUESTION.format(address=address, night_unit=NIGHT_UNIT, window=TX_WINDOW),
             "session_id": f"ticket-agent-{uuid.uuid4().hex}"})  # fresh session: no memory from other tickets
         if response.status_code != 200:
             result["error"] = f"GridScan agent returned HTTP {response.status_code}"
