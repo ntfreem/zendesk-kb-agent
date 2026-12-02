@@ -32,7 +32,7 @@ def run_ids(s):
 # Health warnings
 def test_health_demo_warnings(s):
     d = s.get(f"{BASE_URL}/api/health", params={"instance_id": "demo"}).json()
-    assert {"bm25_fallback", "sample_data", "local_database", "no_env_api_key"} <= set(codes(d))
+    assert {"bm25_fallback", "sample_data", "no_env_api_key"} <= set(codes(d))
     assert "empty_kb" not in codes(d)
     assert all(w["message"] for w in d["warnings"])
     info = d["database_info"]
@@ -57,7 +57,7 @@ def test_health_whitespace_instance(s):
 
 def test_kb_search_warnings_and_database(s):
     d = s.post(f"{BASE_URL}/api/kb/search", json={"instance_id": "demo", "query": "kraken not received"}).json()
-    assert {"bm25_fallback", "sample_data", "local_database"} <= set(codes(d))
+    assert {"bm25_fallback", "sample_data"} <= set(codes(d))
     assert d["database"]["host"] == "localhost" and d["database"]["database"] == "bridgebot_kb"
     d2 = s.post(f"{BASE_URL}/api/kb/search", json={"instance_id": "nothing", "query": "kraken"}).json()
     assert "empty_kb" in codes(d2)

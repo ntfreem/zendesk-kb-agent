@@ -96,3 +96,12 @@ def test_analyze_with_database_down_is_424():
                         json={"instance_id": "demo", "query": "deposit missing"})
     assert r.status_code == 424
     assert r.json()["detail"].startswith("Database not connected")
+
+
+def test_healthy_localhost_paradedb_has_no_warnings():
+    agent = TicketAnalysisAgent(AgentConfig(database_url="postgresql://u:p@localhost:5433/postgres",
+                                            anthropic_api_key="sk-test"))
+    agent.kb.bm25_mode = "paradedb"
+    agent.kb.vector_ready, agent.kb.iterative_scan, agent.kb.pgvector_version = True, True, "0.8.6"
+    agent.kb._embedder = object()  # embedding model loaded
+    assert asyncio.run(agent.warnings(None)) == []
