@@ -70,9 +70,13 @@ class TicketAnalysisAgent:
         query = (understanding.get("kb_search_query") or "").strip() or understanding["current_issue"]["text"]
         return " ".join(query.split()[:80])
 
-    async def summarize(self, llm, model, ticket, understanding, request) -> tuple[str, dict]:
+    async def summarize(self, llm, model, ticket, understanding, request, chain_task=None) -> tuple[str, dict]:
         summary_input = {"subject": ticket.get("subject"), "status": ticket.get("status"),
                          "ticket_account": understanding}
+        # The summary waits for the live chain lookups so it doesn't call checked facts unchecked.
+        chain = await chain_task if chain_task is not None else []
+        if chain:
+            summary_input["onchain_checks"] = onchain.draft_context(chain)
         system = prompts.SUMMARY_SYSTEM + prompts.settings_prompt(
             request.get("persona"), request.get("bot_name"), request.get("summary_instructions"), "summary")
         user = json.dumps(summary_input, indent=1)
@@ -203,7 +207,8 @@ class TicketAnalysisAgent:
                     llm, model, ticket, max(2000, chunk_chars))
                 t1 = time.monotonic()
                 query = self.kb_query(understanding)
-                summary_task = asyncio.create_task(self.summarize(llm, model, ticket, understanding, request))
+                summary_task = asyncio.create_task(self.summarize(llm, model, ticket, understanding, request,
+                                                                  chain_task))
                 evidence = await self.kb.draft_evidence(query, instance_id, request.get("linked_source_ids") or []) \
                     if query else {g: {"context": "", "entries": [], "candidates": 0, "ranked": []}
                                    for g in KB_DRAFT_GROUPS} | {"linked_not_sent": []}

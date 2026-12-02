@@ -67,7 +67,7 @@ UNDERSTANDING = {"customer_requests": [], "resolved_issues": [],
 
 
 def test_report_is_appended_to_summary_and_given_to_the_draft(monkeypatch):
-    draft_users = []
+    draft_users, summary_users = [], []
 
     async def fake(self, model, system, user, schema=None):
         if schema and "current_issue" in json.dumps(schema):
@@ -76,6 +76,7 @@ def test_report_is_appended_to_summary_and_given_to_the_draft(monkeypatch):
             draft_users.append(json.loads(user))
             return {"text": "", "data": {"status": "supported", "draft": "Chain shows NIGHT received.",
                                          "reason": "r"}, "usage": {"input_tokens": 1, "output_tokens": 1}}
+        summary_users.append(json.loads(user))
         return {"text": "Model summary.", "data": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
     monkeypatch.setattr(llm_mod.Claude, "complete", fake)
 
@@ -107,6 +108,7 @@ def test_report_is_appended_to_summary_and_given_to_the_draft(monkeypatch):
                                  f"for {ADDR}:\n{REPORT}")
     assert draft_users[0]["onchain_checks"] == [{"address": ADDR, "checked_at": "2026-12-02 09:00 UTC",
                                                  "report": REPORT}]
+    assert summary_users[0]["onchain_checks"] == draft_users[0]["onchain_checks"]  # summary sees it too
     assert result["onchain"] == [{"address": ADDR, "ok": True, "checked_at": "2026-12-02 09:00 UTC", "error": None}]
     assert result["debug"]["onchain_lookups"][0]["reply"] == REPORT
 
