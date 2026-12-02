@@ -165,9 +165,8 @@ class TicketAnalysisAgent:
             if await kb.count_sources(instance_id, [s["id"] for s in SAMPLE_KB]):
                 out.append({"code": "sample_data", "message": f"Instance '{instance_id}' contains the built-in "
                             "sample KB, not your own knowledge base data."})
-        if self.database_info()["host"] in ("localhost", "127.0.0.1", "::1"):
-            out.append({"code": "local_database", "message": "Connected to a local PostgreSQL "
-                        f"({self.database_info()['database']}), not a remote ParadeDB."})
+        # Where the database runs (localhost or remote) isn't a warning: bm25_fallback and the vector
+        # codes above already say when search isn't ParadeDB BM25 plus pgvector.
         return out
 
     def database_info(self) -> dict:

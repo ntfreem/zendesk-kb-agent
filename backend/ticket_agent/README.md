@@ -59,7 +59,6 @@ docker compose --profile local-db up --build && docker compose exec agent python
   - `partial_embeddings`.
   - `empty_kb`.
   - `sample_data`: the instance contains the built-in sample KB.
-  - `local_database`.
   - `no_env_api_key`.
 - **Provenance:** `provenance.llm.calls` lists the model and request ID that the Anthropic API returned for every call. There are no stand-in responses. `provenance.database` shows the host and database name (never the password), the BM25 mode and the vector status.
 - **ID check:** this is enforced in code (`guard.py`), not only in the prompt. It collects the identifiers the customer supplied:
