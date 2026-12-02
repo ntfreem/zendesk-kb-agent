@@ -119,8 +119,9 @@ UNRESOLVED ISSUE in the ticket account. Base any proposed solution only on the s
 four Knowledge Base groups, in priority order: 1. workspace_knowledge (FAQs and Tech Notes), 2. ticket_solutions \
 (reviewed solutions saved from past Zendesk tickets), 3. web_pages (scraped web pages), 4. documents (uploaded \
 documents). Use only evidence that is relevant to the current issue.
-For a saved ticket solution, compare its ticket description with the current issue first; use its reviewed \
-solution as guidance only when they match. Ticket descriptions report issues, so do not treat their wording as a fix.
+For a saved ticket solution, compare its ticket summary or description with the current issue first; use its \
+reviewed solution as guidance only when they match. The summary or description explains the past issue (a summary \
+may also mention steps tried); only the reviewed solution is the fix.
 When relevant sources disagree, follow the highest-priority group and mention the conflict briefly. Use relevant \
 lower-priority evidence to fill gaps the higher groups don't cover. When a step rests only on a past ticket, a web \
 page or a document, say which, and cite the ticket number, page or document title. Cite the titles you rely on. \

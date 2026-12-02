@@ -39,6 +39,9 @@ KB_DRAFT_GROUPS = ("knowledge", "ticket_solutions", "urls", "documents")
 GROUP_LABELS = {"knowledge": "FAQs and Tech Notes", "ticket_solutions": "Past ticket solutions",
                 "urls": "Web pages", "documents": "Documents"}
 SOLUTION_SEPARATOR = "\n\nReviewed solution:\n"
+# A saved solution's issue text: BridgeBot's reviewed AI summary (its spec 028) or, for entries
+# saved without one, the ticket description. Each with the length sent alongside the solution.
+SOLUTION_ISSUE_PREFIXES = (("Ticket summary:\n", 2000), ("Ticket description:\n", 1000))
 _KB_GROUP_FILTERS = {
     "knowledge": f"AND s.type IN ('faq', 'tech_note') AND NOT {_KB_TICKET_SOLUTION_SQL}",
     "ticket_solutions": f"AND {_KB_TICKET_SOLUTION_SQL}",
@@ -401,7 +404,8 @@ class KnowledgeBase:
         return "\n\n".join(chunks), list(used.values())
 
     async def pair_solution_evidence(self, instance_id: str, ranked: list[dict]) -> list[dict]:
-        """Send a saved ticket solution as its description (≤1,000) plus reviewed solution (≤2,200)."""
+        """Send a saved ticket solution as its summary (≤2,000) or description (≤1,000) plus its
+        reviewed solution (≤2,200)."""
         source_ids = list(dict.fromkeys(r["source_id"] for r in ranked
                                         if "zendesk-reviewed-solution" in (r.get("tags") or [])))
         if not source_ids:
@@ -412,11 +416,12 @@ class KnowledgeBase:
                 "WHERE instance_id = $1 AND id = ANY($2::text[]) AND is_active", instance_id, source_ids)
         pairs = {}
         for source in sources:
-            description, sep, solution = source["content"].partition(SOLUTION_SEPARATOR)
-            if sep and description.startswith("Ticket description:\n"):
-                description = description[:1000] + ("…" if len(description) > 1000 else "")
+            issue, sep, solution = source["content"].partition(SOLUTION_SEPARATOR)
+            limit = next((n for prefix, n in SOLUTION_ISSUE_PREFIXES if issue.startswith(prefix)), None)
+            if sep and limit:
+                issue = issue[:limit] + ("…" if len(issue) > limit else "")
                 solution = solution[:2200] + ("…" if len(solution) > 2200 else "")
-                pairs[source["id"]] = f"{description}{sep}{solution}"
+                pairs[source["id"]] = f"{issue}{sep}{solution}"
         evidence, seen = [], set()
         for r in ranked:
             sid = r["source_id"]
