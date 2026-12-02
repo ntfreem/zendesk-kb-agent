@@ -1,4 +1,6 @@
 """Ordering, labelling and chronological chunking of a ticket thread."""
+import re
+
 from .addresses import defuse_markers, find_addresses, note_lines
 
 
@@ -20,6 +22,32 @@ def attachment_label(a) -> str:
 CUSTOMER_ROLES = frozenset({"customer", "end-user", "enduser", "requester"})
 AGENT_ROLES = frozenset({"agent", "admin", "administrator"})
 
+# Chat and messaging transcripts are posted by Zendesk's system user (author -1), one line per message:
+# "(13:54:04) Anis Krim: ...". The ticket's first comment names the customer: "Conversation with Anis Krim".
+SYSTEM_AUTHOR = "-1"
+_CHAT_LINE = re.compile(r"^[ \t]*\(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AaPp][Mm])?\)[ \t]*([^:\n]{1,80}?)[ \t]*:", re.M)
+_CONVERSATION_WITH = re.compile(r"^\s*Conversation with ([^\n]{1,80}?)\s*$", re.M)
+
+
+def customer_names(ticket: dict, raw: list[dict]) -> set[str]:
+    """Names the customer goes by in chat transcripts (case-folded)."""
+    requester = ticket.get("requester") if isinstance(ticket.get("requester"), dict) else {}
+    names = {ticket.get("requester_name"), requester.get("name")}
+    for c in raw:
+        names.update(_CONVERSATION_WITH.findall(c.get("body") or c.get("plain_body") or ""))
+    return {n.strip().casefold() for n in names if isinstance(n, str) and n.strip()}
+
+
+def customer_chat_addresses(body: str, names: set[str]) -> list[str]:
+    """Addresses in the transcript lines the customer wrote (not the bot's or an agent's lines)."""
+    lines = list(_CHAT_LINE.finditer(body))
+    out: list[str] = []
+    for i, m in enumerate(lines):
+        if m.group(1).strip().casefold() in names:
+            end = lines[i + 1].start() if i + 1 < len(lines) else len(body)
+            out += [a["address"] for a in find_addresses(body[m.end():end]) if a["address"] not in out]
+    return out
+
 
 def normalize_comments(ticket: dict) -> list[dict]:
     """Comments in chronological order (stable for equal/missing timestamps), each with a ref."""
@@ -30,6 +58,7 @@ def normalize_comments(ticket: dict) -> list[dict]:
     indexed = list(enumerate(raw, 1))
     indexed.sort(key=lambda p: (str(p[1].get("created_at") or ""), p[0]))
     requester = ticket.get("requester_id")
+    names = customer_names(ticket, raw)
     out = []
     for n, (orig_index, c) in enumerate(indexed, 1):
         public = c.get("public", True) is not False
@@ -47,9 +76,11 @@ def normalize_comments(ticket: dict) -> list[dict]:
         if not public and role == "Agent":
             role = "Agent (internal note)"
         body = (c.get("body") or c.get("plain_body") or "").strip()
+        transcript = role != "Customer" and str(c.get("author_id")) == SYSTEM_AUTHOR and names
         out.append({"ref": comment_ref(c, orig_index), "n": n, "role": role, "public": public,
                     "author_id": c.get("author_id"), "created_at": c.get("created_at"),
                     "body": defuse_markers(body), "address_checks": find_addresses(body),
+                    "customer_chat_addresses": customer_chat_addresses(body, names) if transcript else [],
                     "attachments": [attachment_label(a) for a in c.get("attachments") or []]})
     return out
 

@@ -57,16 +57,17 @@ def test_lookup_asks_only_about_night_receipts_and_code_picks_the_latest():
                                     "duration_ms": 4}]
     question = seen[0]["message"]
     assert ADDR in question and onchain.NIGHT_UNIT in question and "every transaction" in question
-    assert "10 most recent" not in question and "balance" not in question.lower()
+    assert "20 most recent" in question and "order=desc and count=20" in question and "one single round" in question
+    assert "balance" not in question.lower()
     assert seen[0]["session_id"].startswith("ticket-agent-")
 
 
 def test_no_night_received():
     result, _ = _lookup("None of the 4 transactions show NIGHT.\n\nNIGHT receipts: none")
     assert result["ok"] and result["night"] == {"received": False}
-    assert onchain.night_line(result) == "No NIGHT received"
+    assert onchain.night_line(result) == "No NIGHT received (in its last 20 transactions)"
     assert onchain.section([result]) == (f"On-chain check (GridScan agent, live at {result['checked_at']}) for "
-                                         f"{ADDR}: No NIGHT received.")
+                                         f"{ADDR}: No NIGHT received (in its last 20 transactions).")
 
 
 def test_answers_that_cant_be_trusted_are_not_used():
@@ -80,6 +81,8 @@ def test_answers_that_cant_be_trusted_are_not_used():
         result, _ = _lookup(reply)
         assert not result["ok"] and result["error"] == "GridScan agent's answer wasn't in the expected form"
         assert onchain.night_line(result).startswith("NIGHT not checked (")
+    rounds, _ = _lookup("I made several API calls but couldn't complete the analysis. Try a more specific question.")
+    assert rounds["error"] == "GridScan agent ran out of API-call rounds"
     problem, _ = _lookup("Lookup problem: address transactions endpoint returned 500")
     assert problem["error"] == "GridScan agent couldn't check: address transactions endpoint returned 500"
 
@@ -154,3 +157,26 @@ def test_block_times_are_converted_in_code():
     reply = "1. block_time=1787597825 | +46 NIGHT\n2. block_time: `1755805473`\nheight 12345678901234 stays"
     assert onchain.with_dates(reply) == ("1. 2026-08-24 18:57 UTC | +46 NIGHT\n2. 2025-08-21 19:44 UTC\n"
                                          "height 12345678901234 stays")
+
+
+def _chat_ticket(first="Conversation with Jo Bloggs", **extra):
+    """Shaped like ticket 9505: chat transcripts are comments by Zendesk's system user (author -1)."""
+    return {"requester_id": 7, **extra, "comments": [
+        {"id": 1, "author_id": 7, "public": False, "body": first},
+        {"id": 2, "author_id": -1, "body": "(11:54:54) Glacier Drop Support: Welcome! Example: " + ADDR3},
+        {"id": 3, "author_id": -1, "body": f"(13:52:24) Sam Agent: Please share the FULL address, e.g. {ADDR2}"},
+        {"id": 4, "author_id": -1, "body": f"(13:54:04) Jo Bloggs: Hi \n\n(13:54:08) jo bloggs: my redemption "
+                                           f"keeps failing.\n\n my wallet\n {ADDR}\n\n(13:55:00) Sam Agent: thanks"},
+        {"id": 5, "author_id": 9, "role": "admin", "public": False, "body": f"internal: {ADDR2}"}]}
+
+
+def test_customer_lines_of_chat_transcripts_are_checked():
+    comments = normalize_comments(_chat_ticket())
+    assert comments[3]["role"] != "Customer" and comments[3]["customer_chat_addresses"] == [ADDR]
+    assert onchain.addresses_to_check(comments) == [ADDR]  # not the bot's or the agent's addresses
+
+
+def test_chat_customer_name_from_the_request_and_unknown_names():
+    named = normalize_comments(_chat_ticket(first="Hello", requester={"name": "Jo Bloggs"}))
+    assert onchain.addresses_to_check(named) == [ADDR]
+    assert onchain.addresses_to_check(normalize_comments(_chat_ticket(first="Hello"))) == []  # who's the customer?
