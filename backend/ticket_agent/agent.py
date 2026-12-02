@@ -6,7 +6,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-from . import guard, prompts
+from . import guard, onchain, prompts
 from .samples import SAMPLE_KB
 from .config import AgentConfig
 from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KnowledgeBase
@@ -79,7 +79,8 @@ class TicketAnalysisAgent:
         out = await llm.complete(model, system, user)
         return out["text"], {"input": summary_input, "system": system, "user": user, "usage": out["usage"]}
 
-    async def suggest(self, llm, model, ticket, understanding, evidence, request, comments) -> tuple[dict, dict]:
+    async def suggest(self, llm, model, ticket, understanding, evidence, request, comments,
+                      chain: list[dict] | None = None) -> tuple[dict, dict]:
         system = prompts.DRAFT_SYSTEM + prompts.settings_prompt(
             request.get("persona"), request.get("bot_name"), request.get("custom_instructions"), "draft")
         draft_input = {
@@ -92,6 +93,8 @@ class TicketAnalysisAgent:
             "web_pages": evidence["urls"]["context"],
             "documents": evidence["documents"]["context"],
         }
+        if chain:
+            draft_input["onchain_checks"] = onchain.draft_context(chain)
         user = json.dumps(draft_input, indent=1)
         prompt = {"system": system, "user": user, "sent": False}
         if not understanding["current_issue"].get("has_open_issue"):
@@ -187,11 +190,14 @@ class TicketAnalysisAgent:
             if not instance_id:
                 raise ValueError("instance_id is required")
             ticket = self._ticket(request)
-            if not normalize_comments(ticket):
+            if not (all_comments := normalize_comments(ticket)):
                 raise ValueError("The ticket has no comments, description or query to analyze")
             llm = Claude(request.get("api_key") or self.config.anthropic_api_key, self.config.max_tokens)
             chunk_chars = int(request.get("chunk_chars") or self.config.chunk_chars)
             summary_task = None
+            # Live chain lookups run while the thread is read; they need only the code's address checks.
+            chain_task = asyncio.create_task(onchain.lookups(
+                self.config.gridscan_agent_url, onchain.addresses_to_check(all_comments)))
             try:
                 understanding, passes, full, comments = await self.build_understanding(
                     llm, model, ticket, max(2000, chunk_chars))
@@ -202,10 +208,16 @@ class TicketAnalysisAgent:
                     if query else {g: {"context": "", "entries": [], "candidates": 0, "ranked": []}
                                    for g in KB_DRAFT_GROUPS} | {"linked_not_sent": []}
                 t2 = time.monotonic()
+                chain = await chain_task
                 solution, draft_prompt = await self.suggest(llm, model, ticket, understanding, evidence, request,
-                                                            comments)
+                                                            comments, chain)
                 summary, summary_debug = await summary_task
+                if chain:
+                    summary = f"{summary.rstrip()}\n\n{onchain.summary_section(chain)}"
             finally:
+                if not chain_task.done():
+                    chain_task.cancel()
+                    await asyncio.gather(chain_task, return_exceptions=True)
                 if summary_task is not None and not summary_task.done():  # draft step failed: stop the summary
                     summary_task.cancel()
                     await asyncio.gather(summary_task, return_exceptions=True)
@@ -219,6 +231,7 @@ class TicketAnalysisAgent:
                 "understanding": understanding,
                 "summary": summary,
                 "solution": solution,
+                "onchain": [{k: r.get(k) for k in ("address", "ok", "checked_at", "error")} for r in chain],
                 "sources": {**{g: evidence[g]["entries"] for g in KB_DRAFT_GROUPS},
                             "linked_not_sent": evidence["linked_not_sent"]},
                 "source_groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}
@@ -234,6 +247,7 @@ class TicketAnalysisAgent:
                 "debug": {
                     "comments": comments,
                     "thread_text": full,
+                    "onchain_lookups": chain,
                     "address_checks": [{"ref": c["ref"], **check} for c in comments for check in c["address_checks"]],
                     "chunked": len(passes) > 1, "chunk_chars": chunk_chars,
                     "understanding_passes": passes,

@@ -22,6 +22,8 @@ class AgentConfig:
     # HTTP API only (create_app refuses to start without them); library use doesn't need them.
     access_key: str = ""
     cors_origins: str = ""
+    # GridScan agent for live lookups of customer Cardano addresses; empty = off.
+    gridscan_agent_url: str = ""
 
     @classmethod
     def from_env(cls) -> "AgentConfig":
@@ -32,4 +34,5 @@ class AgentConfig:
             min_similarity=float(os.environ.get("KB_MIN_SIMILARITY") or 0.52),
             access_key=os.environ.get("TICKET_AGENT_ACCESS_KEY", ""),
             cors_origins=os.environ.get("CORS_ORIGINS", ""),
+            gridscan_agent_url=(os.environ.get("GRIDSCAN_AGENT_URL") or "").strip().rstrip("/"),
         )

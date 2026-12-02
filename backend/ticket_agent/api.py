@@ -13,6 +13,7 @@ from .auth import AccessGuard, parse_origins
 from .config import AgentConfig
 from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KB_EMBED_MODEL
 from .llm import LLMError
+from .onchain import health as gridscan_health
 from .samples import SAMPLE_TICKETS
 
 logger = logging.getLogger("ticket_agent.api")
@@ -122,6 +123,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                 "anthropic_key_configured": bool(a.config.anthropic_api_key),
                 "models": list(a.config.allowed_models), "default_model": a.config.default_model,
                 "chunk_chars": a.config.chunk_chars,
+                "gridscan_agent": await gridscan_health(a.config.gridscan_agent_url),
                 "warnings": warnings, "database_info": a.database_info(),
                 "llm": "Anthropic API via the official SDK; there are no stand-in or mocked responses",
                 "groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}
