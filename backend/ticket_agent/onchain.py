@@ -2,8 +2,11 @@
 
 When GRIDSCAN_AGENT_URL is set, every Cardano mainnet address that a customer wrote in the ticket and that passed
 the address check (addresses.py) is sent to the GridScan agent (a separate service on this server that answers
-questions with the Gridscan API). Its report is appended word for word to the ticket summary and given to the
-suggested-solution step as current chain data. Lookups run while the thread is being read.
+questions with the Gridscan API). Only one thing is asked: its NIGHT receipts (among its 50 most recent transactions).
+The answer is parsed in code, the latest receipt is chosen in code into one fixed line ("Latest NIGHT receipt: ..." or "No NIGHT
+received"), which is appended to both the summary and the suggested solution. Lookups run while the thread is read.
+
+This question is specific to this agent: the GridScan agent itself and its other users are unchanged.
 """
 import asyncio
 import logging
@@ -20,15 +23,25 @@ MAX_ADDRESSES = 2
 LOOKUP_TIMEOUT = 240.0  # the GridScan agent chains several API calls and model turns (about a minute)
 HEALTH_TIMEOUT = 5.0
 
-QUESTION = """Look up Cardano mainnet address {address} for a support agent. Use only data the API returns.
-1. ADA balance and number of UTxOs.
-2. Whether it holds NIGHT, and how much.
-3. The 10 most recent transactions, newest first: time, tx hash, and the ADA and token change for this address.
-4. Highlight every transaction in which this address received NIGHT: time, amount and tx hash. If none, say so \
-plainly.
-For every time, write the API's raw block_time exactly as "block_time=<integer>" and do not convert it to a date \
-yourself; this system converts it. Keep tx hashes in full. If something can't be fetched, say exactly what. Plain text with short bullet lists: no \
-tables, no emojis, no headings with symbols, and start directly with the results (no preamble)."""
+NIGHT_UNIT = "0691b2fecca1ac4f53cb6dfb00b7013e561d1f34403b957cbb5af1fa4e49474854"
+
+QUESTION = """For Cardano mainnet address {address}: list every transaction in which this address received NIGHT \
+(asset unit {night_unit}), looking at up to its 50 most recent transactions. Use only data the API returns.
+Reply with only these lines and nothing else:
+- one line per NIGHT receipt, in any order:
+NIGHT receipt: block_time=<raw block_time integer> | <NIGHT amount this address received in that tx, as \
+quantity_display> | <full tx hash>
+- or, if there are none:
+NIGHT receipts: none
+- or, if something couldn't be fetched:
+Lookup problem: <what couldn't be fetched>
+Write the raw block_time integer from the API, not a date; this system converts it."""
+
+_RECEIPT = re.compile(r"^\W*NIGHT receipt:\s*(.+)$", re.I | re.M)
+_NONE = re.compile(r"^\W*NIGHT receipts:\s*none\W*$", re.I | re.M)
+_PROBLEM = re.compile(r"Lookup problem:\s*(.+)", re.I)
+_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2})(?::(\d{2}))?)?(?: UTC)?$")
+_TX = re.compile(r"^`?([0-9a-f]{64})`?$")
 
 
 _BLOCK_TIME = re.compile(r"\bblock_time\s*[=:]\s*`?(\d{9,11})`?")
@@ -39,6 +52,44 @@ def with_dates(reply: str) -> str:
     def date(m: re.Match) -> str:
         return datetime.fromtimestamp(int(m.group(1)), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     return _BLOCK_TIME.sub(date, reply)
+
+
+def _when(text: str) -> datetime | None:
+    m = _DATE.match(text)
+    if not m:
+        return None
+    return datetime.strptime(f"{m.group(1)} {m.group(2) or '00:00'}:{m.group(3) or '00'}", "%Y-%m-%d %H:%M:%S")
+
+
+def parse_receipt(reply: str) -> tuple[dict | None, str | None]:
+    """(night, error) from the GridScan answer. night is {"received": False} or the latest receipt,
+    {"received": True, "date", "amount", "tx", "receipts"}: the latest is chosen here in code, by date,
+    because the model doesn't reliably pick it. error says why the answer can't be used."""
+    receipts, bad = [], 0
+    for value in _RECEIPT.findall(reply):
+        parts = [p.strip().strip("`*").strip() for p in value.split("|")]
+        if len(parts) == 3 and _when(parts[0]) and "NIGHT" in parts[1] and _TX.match(parts[2]):
+            receipts.append({"date": parts[0], "amount": parts[1], "tx": _TX.match(parts[2]).group(1)})
+        else:
+            bad += 1
+    if receipts and not bad and not _NONE.search(reply):  # receipts and "none" together contradict
+        latest = max(receipts, key=lambda r: _when(r["date"]))
+        return {"received": True, **latest, "receipts": len({r["tx"] for r in receipts})}, None
+    if not receipts and not bad and _NONE.search(reply):
+        return {"received": False}, None
+    if m := _PROBLEM.search(reply):
+        return None, f"GridScan agent couldn't check: {m.group(1).strip()[:300]}"
+    return None, "GridScan agent's answer wasn't in the expected form"
+
+
+def night_line(result: dict) -> str:
+    """The one line shown in the summary and the solution for an address."""
+    night = result.get("night")
+    if not result["ok"] or not night:
+        return f"NIGHT not checked ({result['error']})"
+    if not night["received"]:
+        return "No NIGHT received"
+    return f"Latest NIGHT receipt: {night['amount']} on {night['date']} (tx {night['tx']})"
 
 
 def addresses_to_check(comments: list[dict]) -> list[str]:
@@ -60,7 +111,7 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient) -> dict:
               "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
     try:
         response = await client.post(f"{url}/api/chat", json={
-            "message": QUESTION.format(address=address),
+            "message": QUESTION.format(address=address, night_unit=NIGHT_UNIT),
             "session_id": f"ticket-agent-{uuid.uuid4().hex}"})  # fresh session: no memory from other tickets
         if response.status_code != 200:
             result["error"] = f"GridScan agent returned HTTP {response.status_code}"
@@ -70,9 +121,8 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient) -> dict:
             result["api_calls"] = [{k: call.get(k) for k in ("endpoint", "status_code", "success", "duration_ms")}
                                    for call in data.get("tool_calls") or []]
             result["tokens"] = data.get("tokens_used")
-            result["ok"] = bool(result["reply"])
-            if not result["ok"]:
-                result["error"] = "GridScan agent returned an empty answer"
+            result["night"], result["error"] = parse_receipt(result["reply"])
+            result["ok"] = result["error"] is None
     except httpx.TimeoutException:
         result["error"] = f"GridScan agent didn't answer within {int(LOOKUP_TIMEOUT)} seconds"
     except Exception as e:  # unreachable, bad JSON...
@@ -101,17 +151,11 @@ async def health(url: str) -> dict:
         return {"configured": True, "ok": False, "url": url, "error": type(e).__name__}
 
 
-def summary_section(results: list[dict]) -> str:
-    """Appended to the summary word for word, so the chain data isn't reworded by the summary model."""
-    if not results:
-        return ""
-    parts = []
-    for r in results:
-        head = f"On-chain check (GridScan agent, live at {r['checked_at']}) for {r['address']}:"
-        parts.append(f"{head}\n{r['reply']}" if r["ok"] else f"{head}\nLookup failed: {r['error']}.")
-    return "\n\n".join(parts)
+def section(results: list[dict]) -> str:
+    """Appended in code to both the summary and the suggested solution, so models can't reword it."""
+    return "\n".join(f"On-chain check (GridScan agent, live at {r['checked_at']}) for {r['address']}: "
+                     f"{night_line(r)}." for r in results)
 
 
 def draft_context(results: list[dict]) -> list[dict]:
-    return [{"address": r["address"], "checked_at": r["checked_at"],
-             **({"report": r["reply"]} if r["ok"] else {"lookup_failed": r["error"]})} for r in results]
+    return [{"address": r["address"], "checked_at": r["checked_at"], "night": night_line(r)} for r in results]

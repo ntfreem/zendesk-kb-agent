@@ -14,7 +14,14 @@ ADDR2 = "addr1qx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd
 ADDR3 = "addr1vx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzers66hrl8"
 TEST_ADDR = ("addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wy"
              "wfgs68faae")
-REPORT = "ADA balance: 3.53 ADA, 3 UTxOs. NIGHT received in tx ab02a656...: 46,832,755,610."
+TX = "c1df20f8e4bd65e8c6e47cc7255b08a71c7555aeb5b71403a0c5284c98a1f6a0"
+OLD_TX = "ab02a65611ed62bdbc393c2bc44f061c9e36499e2cb80d12f45a46d45c0c452a"
+MID_TX = "7a56adb171ba85b4064d22483f0d3a6eac0a3a9690cb1aa7a4c4d28f341fa30d"
+# Oldest first, as the model listed them in a live run (it then called the oldest one "latest").
+REPLY = (f"NIGHT receipt: block_time=1771692553 | 46,832.755610 NIGHT | {OLD_TX}\n"
+         f"NIGHT receipt: block_time=1787597825 | 46,832.755610 NIGHT | `{TX}`\n"
+         f"- NIGHT receipt: 2026-05-22 13:22:12 UTC | 46,832.755610 NIGHT | {MID_TX}")
+LINE = f"Latest NIGHT receipt: 46,832.755610 NIGHT on 2026-08-24 18:57 UTC (tx {TX})"
 
 
 def test_only_valid_mainnet_customer_addresses_are_checked():
@@ -25,35 +32,63 @@ def test_only_valid_mainnet_customer_addresses_are_checked():
     assert onchain.addresses_to_check(comments) == [ADDR, ADDR2]  # MAX_ADDRESSES = 2, first seen first
 
 
-def test_lookup_sends_one_fresh_question_and_keeps_the_report():
+def _lookup(reply=None, status=200):
     seen = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(json.loads(request.content))
-        return httpx.Response(200, json={"reply": REPORT, "session_id": "s", "tokens_used": {"input": 5},
-                                         "tool_calls": [{"endpoint": "GET /api/addresses/x", "status_code": 200,
-                                                         "success": True, "duration_ms": 4, "arguments": {}}]})
+        return httpx.Response(status, json={"reply": reply, "session_id": "s", "tokens_used": {"input": 5},
+                                            "tool_calls": [{"endpoint": "GET /api/addresses/x", "status_code": 200,
+                                                            "success": True, "duration_ms": 4, "arguments": {}}]})
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             return await onchain.lookup("http://gridscan", ADDR, client)
-    result = asyncio.run(run())
-    assert result["ok"] and result["reply"] == REPORT and result["error"] is None
+    return asyncio.run(run()), seen
+
+
+def test_lookup_asks_only_about_night_receipts_and_code_picks_the_latest():
+    result, seen = _lookup(REPLY)
+    assert result["ok"] and result["error"] is None
+    assert result["night"] == {"received": True, "date": "2026-08-24 18:57 UTC", "amount": "46,832.755610 NIGHT",
+                               "tx": TX, "receipts": 3}
+    assert onchain.night_line(result) == LINE
     assert result["api_calls"] == [{"endpoint": "GET /api/addresses/x", "status_code": 200, "success": True,
                                     "duration_ms": 4}]
-    assert ADDR in seen[0]["message"] and "received NIGHT" in seen[0]["message"]
+    question = seen[0]["message"]
+    assert ADDR in question and onchain.NIGHT_UNIT in question and "every transaction" in question
+    assert "10 most recent" not in question and "balance" not in question.lower()
     assert seen[0]["session_id"].startswith("ticket-agent-")
 
 
+def test_no_night_received():
+    result, _ = _lookup("None of the 4 transactions show NIGHT.\n\nNIGHT receipts: none")
+    assert result["ok"] and result["night"] == {"received": False}
+    assert onchain.night_line(result) == "No NIGHT received"
+    assert onchain.section([result]) == (f"On-chain check (GridScan agent, live at {result['checked_at']}) for "
+                                         f"{ADDR}: No NIGHT received.")
+
+
+def test_answers_that_cant_be_trusted_are_not_used():
+    good = f"NIGHT receipt: block_time=1787597825 | 46,832.755610 NIGHT | {TX}\n"
+    for reply in ("The address got some NIGHT recently.",                                  # no fixed line
+                  "NIGHT receipt: block_time=1787597825 | 46,832.755610 NIGHT | c1df20f8…",  # short hash
+                  f"NIGHT receipt: last summer | 46,832.755610 NIGHT | {TX}",           # no real date
+                  f"NIGHT receipt: block_time=1787597825 | 46,832.755610 ADA | {TX}",   # not NIGHT
+                  good + f"NIGHT receipt: block_time=1771692553 | 46,832.755610 NIGHT | ab02a656…",  # one bad line
+                  good + "NIGHT receipts: none"):                                       # both answers
+        result, _ = _lookup(reply)
+        assert not result["ok"] and result["error"] == "GridScan agent's answer wasn't in the expected form"
+        assert onchain.night_line(result).startswith("NIGHT not checked (")
+    problem, _ = _lookup("Lookup problem: address transactions endpoint returned 500")
+    assert problem["error"] == "GridScan agent couldn't check: address transactions endpoint returned 500"
+
+
 def test_lookup_failure_is_reported_not_raised():
-    async def run(status):
-        transport = httpx.MockTransport(lambda r: httpx.Response(status, json={"detail": "x"}))
-        async with httpx.AsyncClient(transport=transport) as client:
-            return await onchain.lookup("http://gridscan", ADDR, client)
-    failed = asyncio.run(run(500))
+    failed, _ = _lookup("x", status=500)
     assert not failed["ok"] and failed["error"] == "GridScan agent returned HTTP 500"
-    assert "Lookup failed: GridScan agent returned HTTP 500." in onchain.summary_section([failed])
-    assert onchain.draft_context([failed])[0]["lookup_failed"] == "GridScan agent returned HTTP 500"
+    assert onchain.section([failed]).endswith(": NIGHT not checked (GridScan agent returned HTTP 500).")
+    assert onchain.draft_context([failed])[0]["night"] == "NIGHT not checked (GridScan agent returned HTTP 500)"
 
 
 def test_lookups_off_without_url():
@@ -84,7 +119,8 @@ def test_report_is_appended_to_summary_and_given_to_the_draft(monkeypatch):
 
     async def fake_lookup(url, address, client):
         asked.append((url, address))
-        return {"address": address, "ok": True, "reply": REPORT, "error": None, "api_calls": [],
+        night, error = onchain.parse_receipt(onchain.with_dates(REPLY))
+        return {"address": address, "ok": True, "reply": REPLY, "night": night, "error": error, "api_calls": [],
                 "checked_at": "2026-12-02 09:00 UTC", "ms": 1}
     monkeypatch.setattr(onchain, "lookup", fake_lookup)
 
@@ -104,13 +140,14 @@ def test_report_is_appended_to_summary_and_given_to_the_draft(monkeypatch):
     result = asyncio.run(agent.analyze(request))
 
     assert asked == [("http://gridscan", ADDR)]
-    assert result["summary"] == ("Model summary.\n\nOn-chain check (GridScan agent, live at 2026-12-02 09:00 UTC) "
-                                 f"for {ADDR}:\n{REPORT}")
+    section = f"On-chain check (GridScan agent, live at 2026-12-02 09:00 UTC) for {ADDR}: {LINE}."
+    assert result["summary"] == f"Model summary.\n\n{section}"
+    assert result["solution"]["draft"] == f"Chain shows NIGHT received.\n\n{section}"  # same line in the solution
     assert draft_users[0]["onchain_checks"] == [{"address": ADDR, "checked_at": "2026-12-02 09:00 UTC",
-                                                 "report": REPORT}]
+                                                 "night": LINE}]
     assert summary_users[0]["onchain_checks"] == draft_users[0]["onchain_checks"]  # summary sees it too
-    assert result["onchain"] == [{"address": ADDR, "ok": True, "checked_at": "2026-12-02 09:00 UTC", "error": None}]
-    assert result["debug"]["onchain_lookups"][0]["reply"] == REPORT
+    assert result["onchain"][0]["line"] == LINE and result["onchain"][0]["night"]["tx"] == TX
+    assert result["debug"]["onchain_lookups"][0]["reply"] == REPLY
 
 
 def test_block_times_are_converted_in_code():

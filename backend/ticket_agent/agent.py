@@ -217,8 +217,9 @@ class TicketAnalysisAgent:
                 solution, draft_prompt = await self.suggest(llm, model, ticket, understanding, evidence, request,
                                                             comments, chain)
                 summary, summary_debug = await summary_task
-                if chain:
-                    summary = f"{summary.rstrip()}\n\n{onchain.summary_section(chain)}"
+                if chain:  # the same fixed line(s), added in code, in both outputs
+                    summary = f"{summary.rstrip()}\n\n{onchain.section(chain)}"
+                    solution["draft"] = f"{solution['draft'].rstrip()}\n\n{onchain.section(chain)}"
             finally:
                 if not chain_task.done():
                     chain_task.cancel()
@@ -236,7 +237,8 @@ class TicketAnalysisAgent:
                 "understanding": understanding,
                 "summary": summary,
                 "solution": solution,
-                "onchain": [{k: r.get(k) for k in ("address", "ok", "checked_at", "error")} for r in chain],
+                "onchain": [{**{k: r.get(k) for k in ("address", "ok", "checked_at", "error", "night")},
+                             "line": onchain.night_line(r)} for r in chain],
                 "sources": {**{g: evidence[g]["entries"] for g in KB_DRAFT_GROUPS},
                             "linked_not_sent": evidence["linked_not_sent"]},
                 "source_groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}
