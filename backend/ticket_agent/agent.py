@@ -234,6 +234,7 @@ class TicketAnalysisAgent:
                 "debug": {
                     "comments": comments,
                     "thread_text": full,
+                    "address_checks": [{"ref": c["ref"], **check} for c in comments for check in c["address_checks"]],
                     "chunked": len(passes) > 1, "chunk_chars": chunk_chars,
                     "understanding_passes": passes,
                     "summary_input": summary_debug["input"],

@@ -57,6 +57,11 @@ Read the comments strictly in the order given. Each comment starts with its refe
 Rules:
 - Every item cites the refs of the original comments it comes from (e.g. "c123"). Never invent refs.
 - Copy transaction IDs, hashes, wallet addresses, order numbers, amounts, asset names and error messages verbatim.
+- Lines starting "Address check (by the agent's code, not written in the ticket):" are added by this system after \
+checking a Cardano or Ethereum address in that comment (checksum and length); they are reliable. Never describe an \
+address as truncated, incomplete, partial or mistyped unless its address check FAILED or the comment visibly cuts \
+it off (for example with "..." or "…"). When its check is OK, record the address as complete (and checksum-valid, \
+if the check says so); whether it is the right address for the customer's issue is a separate question.
 - customer_requests: each distinct thing the customer asked for, in order, with status resolved, open, or \
 superseded (the customer changed or dropped the ask). Keep track of changes in what the customer is asking about.
 - resolved_issues: only issues the thread confirms are resolved or completed (for example the customer says it \

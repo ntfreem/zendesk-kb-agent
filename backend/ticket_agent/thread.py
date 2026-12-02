@@ -1,4 +1,5 @@
 """Ordering, labelling and chronological chunking of a ticket thread."""
+from .addresses import defuse_markers, find_addresses, note_lines
 
 
 def comment_ref(comment: dict, index: int) -> str:
@@ -45,21 +46,24 @@ def normalize_comments(ticket: dict) -> list[dict]:
             role = "Agent" if public else "Agent (internal note)"
         if not public and role == "Agent":
             role = "Agent (internal note)"
+        body = (c.get("body") or c.get("plain_body") or "").strip()
         out.append({"ref": comment_ref(c, orig_index), "n": n, "role": role, "public": public,
                     "author_id": c.get("author_id"), "created_at": c.get("created_at"),
-                    "body": (c.get("body") or c.get("plain_body") or "").strip(),
+                    "body": defuse_markers(body), "address_checks": find_addresses(body),
                     "attachments": [attachment_label(a) for a in c.get("attachments") or []]})
     return out
 
 
-def format_comment(c: dict, body: str | None = None, part: str = "") -> str:
+def format_comment(c: dict, body: str | None = None, part: str = "", checks: bool = True) -> str:
+    """checks: add the code's address checks (the last part of a split comment carries them)."""
     head = f"[{c['ref']}] #{c['n']} · {c.get('created_at') or 'no timestamp'} · {c['role']}"
     if c.get("author_id") is not None:
         head += f" · author {c['author_id']}"
     if part:
         head += f" · {part}"
     attach = f"\nAttachments: {'; '.join(c['attachments'])}" if c.get("attachments") else ""
-    return f"{head}\n{body if body is not None else c['body']}{attach}"
+    notes = "".join(f"\n{line}" for line in note_lines(c.get("address_checks") or [])) if checks else ""
+    return f"{head}\n{body if body is not None else c['body']}{attach}{notes}"
 
 
 def thread_text(comments: list[dict]) -> str:
@@ -77,7 +81,8 @@ def chunk_thread(comments: list[dict], chunk_chars: int) -> list[dict]:
         n_parts = -(-len(body) // chunk_chars)
         for i in range(n_parts):
             pieces.append((c, format_comment(c, body[i * chunk_chars:(i + 1) * chunk_chars],
-                                             f"part {i + 1} of {n_parts} of this comment")))
+                                             f"part {i + 1} of {n_parts} of this comment",
+                                             checks=i == n_parts - 1)))
     chunks, current, size = [], [], 0
     for c, text in pieces:
         if current and size + len(text) > chunk_chars:
