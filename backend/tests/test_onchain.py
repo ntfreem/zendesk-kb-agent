@@ -32,14 +32,17 @@ def test_only_valid_mainnet_customer_addresses_are_checked():
     assert onchain.addresses_to_check(comments) == [ADDR, ADDR2]  # MAX_ADDRESSES = 2, first seen first
 
 
-def _lookup(reply=None, status=200):
+OK_CALL = {"endpoint": "GET /api/addresses/x", "status_code": 200, "success": True, "duration_ms": 4, "arguments": {}}
+
+
+def _lookup(reply=None, status=200, tool_calls=None, body=None):
     seen = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(json.loads(request.content))
-        return httpx.Response(status, json={"reply": reply, "session_id": "s", "tokens_used": {"input": 5},
-                                            "tool_calls": [{"endpoint": "GET /api/addresses/x", "status_code": 200,
-                                                            "success": True, "duration_ms": 4, "arguments": {}}]})
+        return httpx.Response(status, json=body if body is not None else {
+            "reply": reply, "session_id": "s", "tokens_used": {"input": 5},
+            "tool_calls": [OK_CALL] if tool_calls is None else tool_calls})
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -79,12 +82,47 @@ def test_answers_that_cant_be_trusted_are_not_used():
                   good + f"NIGHT receipt: block_time=1771692553 | 46,832.755610 NIGHT | ab02a656…",  # one bad line
                   good + "NIGHT receipts: none"):                                       # both answers
         result, _ = _lookup(reply)
-        assert not result["ok"] and result["error"] == "GridScan agent's answer wasn't in the expected form"
+        assert not result["ok"] and result["error"].startswith("GridScan agent's answer wasn't in the expected form: \"")
         assert onchain.night_line(result).startswith("NIGHT not checked (")
     rounds, _ = _lookup("I made several API calls but couldn't complete the analysis. Try a more specific question.")
     assert rounds["error"] == "GridScan agent ran out of API-call rounds"
     problem, _ = _lookup("Lookup problem: address transactions endpoint returned 500")
     assert problem["error"] == "GridScan agent couldn't check: address transactions endpoint returned 500"
+
+
+MISSING_KEY = ("LLM error: litellm.AuthenticationError: Missing Anthropic API Key - A call is being made to anthropic "
+               "but no key is set either in the environment variables or via params. Please set `ANTHROPIC_API_KEY`")
+
+
+def test_gridscan_errors_are_named_not_called_malformed():
+    no_key, _ = _lookup(MISSING_KEY, tool_calls=[])
+    assert no_key["error"] == "GridScan agent has no Anthropic API key set"
+    assert onchain.night_line(no_key) == "NIGHT not checked (GridScan agent has no Anthropic API key set)"
+    bad_key, _ = _lookup("LLM error: litellm.AuthenticationError: AnthropicException - invalid x-api-key", tool_calls=[])
+    assert bad_key["error"] == "GridScan agent's Anthropic API key was rejected"
+    other, _ = _lookup("LLM error: litellm.RateLimitError: AnthropicException - overloaded\ntraceback...", tool_calls=[])
+    assert other["error"] == "GridScan agent's model call failed: RateLimitError: AnthropicException - overloaded"
+
+    rejected = [{**OK_CALL, "status_code": 401, "success": False}, {**OK_CALL, "status_code": 401, "success": False}]
+    denied, _ = _lookup("I couldn't retrieve the transactions for this address.", tool_calls=rejected)
+    assert denied["error"] == ("the GridScan API rejected the GridScan agent's credentials (HTTP 401); "
+                               "check its project ID")
+    down, _ = _lookup("The API is not responding.", tool_calls=[{**OK_CALL, "status_code": 503, "success": False}])
+    assert down["error"] == "every GridScan API call failed (HTTP 503)"
+    # One call working is not an API failure; a valid answer still wins over earlier failed calls.
+    mixed, _ = _lookup("NIGHT receipts: none", tool_calls=[rejected[0], OK_CALL])
+    assert mixed["ok"] and mixed["night"] == {"received": False}
+
+    empty, _ = _lookup("   ")
+    assert empty["error"] == "GridScan agent sent an empty answer"
+    long_reply = "word " * 100
+    odd, _ = _lookup(long_reply)
+    assert odd["error"].endswith("…\"") and len(odd["error"]) < 170
+
+
+def test_http_error_detail_is_shown():
+    failed, _ = _lookup(status=503, body={"detail": "GRIDSCAN_PROJECT_ID is not set"})
+    assert failed["error"] == "GridScan agent returned HTTP 503: GRIDSCAN_PROJECT_ID is not set"
 
 
 def test_lookup_failure_is_reported_not_raised():
