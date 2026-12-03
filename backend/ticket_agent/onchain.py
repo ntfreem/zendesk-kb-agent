@@ -51,6 +51,7 @@ Write the raw block_time integer from the API, not a date; this system converts 
 _RECEIPT = re.compile(r"^\W*NIGHT receipt:\s*(.+)$", re.I | re.M)
 _NONE = re.compile(r"^\W*NIGHT receipts:\s*none\W*$", re.I | re.M)
 _PROBLEM = re.compile(r"Lookup problem:\s*(.+)", re.I)
+_LLM_ERROR = re.compile(r"^\s*LLM error:\s*(.*)", re.I | re.S)
 _DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2})(?::(\d{2}))?)?(?: UTC)?$")
 _TX = re.compile(r"^`?([0-9a-f]{64})`?$")
 
@@ -72,10 +73,46 @@ def _when(text: str) -> datetime | None:
     return datetime.strptime(f"{m.group(1)} {m.group(2) or '00:00'}:{m.group(3) or '00'}", "%Y-%m-%d %H:%M:%S")
 
 
-def parse_receipt(reply: str) -> tuple[dict | None, str | None]:
+def _llm_error(reply: str) -> str | None:
+    """The GridScan agent answers "LLM error: <exception>" when its own model call fails (no key, bad key,
+    model unavailable...). Say which, so the note doesn't just call the answer malformed."""
+    m = _LLM_ERROR.match(reply)
+    if not m:
+        return None
+    detail = m.group(1).strip()
+    low = detail.lower()
+    if "missing anthropic api key" in low or "no key is set" in low:
+        return "GridScan agent has no Anthropic API key set"
+    if "authenticationerror" in low or "invalid x-api-key" in low or "invalid api key" in low:
+        return "GridScan agent's Anthropic API key was rejected"
+    first = re.sub(r"^litellm\.", "", detail.splitlines()[0] if detail else "").strip()
+    return f"GridScan agent's model call failed: {_short(first, 200)}"
+
+
+def _api_failure(api_calls: list[dict] | None) -> str | None:
+    """Every GridScan API call failed: usually the GridScan agent's project ID was rejected (401/403)."""
+    calls = list(api_calls or [])
+    if not calls or any(c.get("success") for c in calls):
+        return None
+    codes = sorted({int(c.get("status_code") or 0) for c in calls} - {0})
+    shown = ", ".join(f"HTTP {c}" for c in codes) or "no response"
+    if set(codes) & {401, 403}:
+        return f"the GridScan API rejected the GridScan agent's credentials ({shown}); check its project ID"
+    return f"every GridScan API call failed ({shown})"
+
+
+def _short(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def parse_receipt(reply: str, api_calls: list[dict] | None = None) -> tuple[dict | None, str | None]:
     """(night, error) from the GridScan answer. night is {"received": False} or the latest receipt,
     {"received": True, "date", "amount", "tx", "receipts"}: the latest is chosen here in code, by date,
-    because the model doesn't reliably pick it. error says why the answer can't be used."""
+    because the model doesn't reliably pick it. error says why the answer can't be used, as specifically
+    as the reply and the GridScan agent's API calls allow."""
+    if error := _llm_error(reply):
+        return None, error
     receipts, bad = [], 0
     for value in _RECEIPT.findall(reply):
         parts = [p.strip().strip("`*").strip() for p in value.split("|")]
@@ -88,11 +125,15 @@ def parse_receipt(reply: str) -> tuple[dict | None, str | None]:
         return {"received": True, **latest, "receipts": len({r["tx"] for r in receipts})}, None
     if not receipts and not bad and _NONE.search(reply):
         return {"received": False}, None
+    if error := _api_failure(api_calls):
+        return None, error
     if OUT_OF_ROUNDS in reply:
         return None, "GridScan agent ran out of API-call rounds"
     if m := _PROBLEM.search(reply):
         return None, f"GridScan agent couldn't check: {m.group(1).strip()[:300]}"
-    return None, "GridScan agent's answer wasn't in the expected form"
+    if not reply.strip():
+        return None, "GridScan agent sent an empty answer"
+    return None, f"GridScan agent's answer wasn't in the expected form: \"{_short(reply, 100)}\""
 
 
 def night_line(result: dict) -> str:
@@ -129,13 +170,19 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient) -> dict:
             "session_id": f"ticket-agent-{uuid.uuid4().hex}"})  # fresh session: no memory from other tickets
         if response.status_code != 200:
             result["error"] = f"GridScan agent returned HTTP {response.status_code}"
+            try:
+                detail = response.json().get("detail")
+            except Exception:
+                detail = None
+            if isinstance(detail, str) and detail.strip():
+                result["error"] += f": {_short(detail, 200)}"
         else:
             data = response.json()
             result["reply"] = with_dates((data.get("reply") or "").strip())
             result["api_calls"] = [{k: call.get(k) for k in ("endpoint", "status_code", "success", "duration_ms")}
                                    for call in data.get("tool_calls") or []]
             result["tokens"] = data.get("tokens_used")
-            result["night"], result["error"] = parse_receipt(result["reply"])
+            result["night"], result["error"] = parse_receipt(result["reply"], result["api_calls"])
             result["ok"] = result["error"] is None
     except httpx.TimeoutException:
         result["error"] = f"GridScan agent didn't answer within {int(LOOKUP_TIMEOUT)} seconds"
