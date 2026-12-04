@@ -120,7 +120,7 @@ def test_report_is_appended_to_summary_and_given_to_the_draft(monkeypatch):
 
     asked = []
 
-    async def fake_lookup(url, address, client):
+    async def fake_lookup(url, address, client, thaw_url=""):
         asked.append((url, address))
         night, error = onchain.parse_receipt(onchain.with_dates(REPLY))
         return {"address": address, "ok": True, "reply": REPLY, "night": night, "error": error, "api_calls": [],
@@ -180,3 +180,58 @@ def test_chat_customer_name_from_the_request_and_unknown_names():
     named = normalize_comments(_chat_ticket(first="Hello", requester={"name": "Jo Bloggs"}))
     assert onchain.addresses_to_check(named) == [ADDR]
     assert onchain.addresses_to_check(normalize_comments(_chat_ticket(first="Hello"))) == []  # who's the customer?
+
+
+# Shaped like the redemption API's answer for ticket 9533's address (raw amounts, 6 decimals).
+THAWS = {"numberOfClaimedAllocations": 0, "thaws": [
+    {"amount": 46832755610, "status": "confirmed", "thawing_period_start": "2026-08-18T00:00:00Z", "transaction_id": TX},
+    {"amount": 2858868785, "status": "skipped", "thawing_period_start": "2026-02-19T00:00:00Z", "transaction_id": None},
+    {"amount": 5717737570, "status": "Pending", "thawing_period_start": "2026-11-16T00:00:00Z", "transaction_id": MID_TX}]}
+THAW_URL = "https://thaws.example/thaws/{address}/schedule"
+
+
+def _lookup_with_thaws(reply, thaw_status=200, thaw_body=THAWS):
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "thaws.example":
+            seen.append(request)
+            return httpx.Response(thaw_status, json=thaw_body)
+        return httpx.Response(200, json={"reply": reply, "tool_calls": []})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await onchain.lookup("http://gridscan", ADDR, client, THAW_URL)
+    return asyncio.run(run()), seen
+
+
+def test_night_received_adds_the_redemption_schedule():
+    result, seen = _lookup_with_thaws(REPLY)
+    assert [str(r.url) for r in seen] == [f"https://thaws.example/thaws/{ADDR}/schedule"]
+    assert seen[0].headers["origin"] == "https://redeem.midnight.gd"
+    assert onchain.thaw_lines(result) == [
+        "Redemption schedule (Midnight redemption API):",
+        "- 2026-02-19: 2,858.868785 NIGHT, skipped",
+        f"- 2026-08-18: 46,832.755610 NIGHT, confirmed (tx {TX}, the latest NIGHT receipt)",  # matches GridScan
+        f"- 2026-11-16: 5,717.737570 NIGHT, pending (tx {MID_TX})"]
+    assert onchain.section([result]) == "\n".join([
+        f"On-chain check (GridScan agent, live at {result['checked_at']}) for {ADDR}: {LINE}.",
+        *onchain.thaw_lines(result)])
+    assert onchain.draft_context([result])[0]["redemption_schedule"] == onchain.thaw_lines(result)
+
+
+def test_no_schedule_lookup_without_night_and_failures_are_shown():
+    none, seen = _lookup_with_thaws("NIGHT receipts: none")
+    assert seen == [] and onchain.thaw_lines(none) == [] and "redemption_schedule" not in onchain.draft_context([none])[0]
+    blocked, _ = _lookup_with_thaws(REPLY, thaw_status=403)
+    assert blocked["ok"] and onchain.thaw_lines(blocked) == [
+        "Redemption schedule not checked (redemption API returned HTTP 403)."]
+    for body in ({"thaws": [{"amount": "1", "status": "confirmed", "thawing_period_start": "2026-01-01"}]},
+                 {"thaws": [{"amount": 1, "status": "<b>x</b>", "thawing_period_start": "2026-01-01"}]},
+                 {"thaws": [{"amount": 1, "status": "ok", "thawing_period_start": "2026-01-01", "transaction_id": "x"}]},
+                 {"error": "nope"}):
+        odd, _ = _lookup_with_thaws(REPLY, thaw_body=body)
+        assert onchain.thaw_lines(odd) == ["Redemption schedule not checked (redemption API's answer wasn't in the "
+                                           "expected form)."]
+    empty, _ = _lookup_with_thaws(REPLY, thaw_body={"thaws": []})
+    assert onchain.thaw_lines(empty) == ["Redemption schedule (Midnight redemption API): no thaws listed."]

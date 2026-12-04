@@ -201,7 +201,8 @@ class TicketAnalysisAgent:
             summary_task = None
             # Live chain lookups run while the thread is read; they need only the code's address checks.
             chain_task = asyncio.create_task(onchain.lookups(
-                self.config.gridscan_agent_url, onchain.addresses_to_check(all_comments)))
+                self.config.gridscan_agent_url, onchain.addresses_to_check(all_comments),
+                self.config.midnight_thaw_url))
             try:
                 understanding, passes, full, comments = await self.build_understanding(
                     llm, model, ticket, max(2000, chunk_chars))
@@ -237,8 +238,9 @@ class TicketAnalysisAgent:
                 "understanding": understanding,
                 "summary": summary,
                 "solution": solution,
-                "onchain": [{**{k: r.get(k) for k in ("address", "ok", "checked_at", "error", "night")},
-                             "line": onchain.night_line(r)} for r in chain],
+                "onchain": [{**{k: r.get(k) for k in ("address", "ok", "checked_at", "error", "night",
+                                                            "thaw_schedule")},
+                             "line": onchain.night_line(r), "redemption_schedule": onchain.thaw_lines(r)} for r in chain],
                 "sources": {**{g: evidence[g]["entries"] for g in KB_DRAFT_GROUPS},
                             "linked_not_sent": evidence["linked_not_sent"]},
                 "source_groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}

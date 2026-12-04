@@ -7,6 +7,8 @@ questions with the Gridscan API). Only one thing is asked: its NIGHT receipts am
 transactions, with the exact API calls spelled out so it fits in the GridScan agent's few rounds of calls.
 The answer is parsed in code, the latest receipt is chosen in code into one fixed line ("Latest NIGHT receipt: ..." or "No NIGHT
 received"), which is appended to both the summary and the suggested solution. Lookups run while the thread is read.
+When the address received NIGHT, its Midnight redemption (thaw) schedule is then fetched directly from the Midnight
+redemption API and listed under that line, in both outputs.
 
 This question is specific to this agent: the GridScan agent itself and its other users are unchanged.
 """
@@ -53,6 +55,27 @@ _NONE = re.compile(r"^\W*NIGHT receipts:\s*none\W*$", re.I | re.M)
 _PROBLEM = re.compile(r"Lookup problem:\s*(.+)", re.I)
 _DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2})(?::(\d{2}))?)?(?: UTC)?$")
 _TX = re.compile(r"^`?([0-9a-f]{64})`?$")
+
+
+THAW_TIMEOUT = 20.0
+# The redemption API refuses requests that don't look like they come from the redemption site.
+THAW_HEADERS = {
+    "accept": "application/json, text/plain, */*",
+    "accept-language": "en-US,en;q=0.9,en-IE;q=0.8,en-GB;q=0.7",
+    "origin": "https://redeem.midnight.gd",
+    "priority": "u=1, i",
+    "referer": "https://redeem.midnight.gd/",
+    "sec-ch-ua": '"Chromium";v="158", "Not.A/Brand";v="24", "Microsoft Edge";v="158"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "sec-fetch-dest": "empty",
+    "sec-fetch-mode": "cors",
+    "sec-fetch-site": "cross-site",
+    "user-agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0"),
+}
+_THAW_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+_THAW_STATUS = re.compile(r"^[A-Za-z][A-Za-z _-]{0,29}$")
 
 
 _BLOCK_TIME = re.compile(r"\bblock_time\s*[=:]\s*`?(\d{9,11})`?")
@@ -119,7 +142,69 @@ def addresses_to_check(comments: list[dict]) -> list[str]:
     return out[:MAX_ADDRESSES]
 
 
-async def lookup(url: str, address: str, client: httpx.AsyncClient) -> dict:
+def night_amount(raw: int) -> str:
+    """Raw NIGHT units (6 decimals) as e.g. 2,858.868785 NIGHT."""
+    sign, raw = ("-" if raw < 0 else ""), abs(raw)
+    return f"{sign}{raw // 10**6:,}.{raw % 10**6:06d} NIGHT"
+
+
+def parse_thaws(data) -> list[dict] | None:
+    """The thaw list from the redemption API, checked field by field (it's appended to the outputs as is)."""
+    thaws = data.get("thaws") if isinstance(data, dict) else None
+    if not isinstance(thaws, list):
+        return None
+    out = []
+    for t in thaws:
+        if not isinstance(t, dict):
+            return None
+        amount, start = t.get("amount"), _THAW_DATE.match(str(t.get("thawing_period_start") or ""))
+        status, tx = str(t.get("status") or ""), t.get("transaction_id")
+        if (not isinstance(amount, int) or isinstance(amount, bool) or not start or not _THAW_STATUS.match(status)
+                or not (tx is None or (isinstance(tx, str) and _TX.match(tx)))):
+            return None
+        out.append({"date": start.group(1), "amount": night_amount(amount), "status": status.lower(), "tx": tx})
+    return sorted(out, key=lambda t: t["date"])
+
+
+async def thaw_schedule(thaw_url: str, address: str, client: httpx.AsyncClient) -> dict:
+    result = {"ok": False, "thaws": [], "error": None}
+    try:
+        response = await client.get(thaw_url.format(address=address), headers=THAW_HEADERS, timeout=THAW_TIMEOUT)
+        if response.status_code != 200:
+            result["error"] = f"redemption API returned HTTP {response.status_code}"
+        elif (thaws := parse_thaws(response.json())) is None:
+            result["error"] = "redemption API's answer wasn't in the expected form"
+        else:
+            result.update(ok=True, thaws=thaws)
+    except httpx.TimeoutException:
+        result["error"] = f"redemption API didn't answer within {int(THAW_TIMEOUT)} seconds"
+    except Exception as e:
+        result["error"] = f"redemption API isn't reachable: {type(e).__name__}"
+    if result["error"]:
+        logger.warning(f"Thaw schedule failed for {address[:12]}…: {result['error']}")
+    return result
+
+
+def thaw_lines(result: dict) -> list[str]:
+    """The redemption schedule shown under the NIGHT line (only for addresses that received NIGHT)."""
+    schedule = result.get("thaw_schedule")
+    if not schedule:
+        return []
+    if not schedule["ok"]:
+        return [f"Redemption schedule not checked ({schedule['error']})."]
+    if not schedule["thaws"]:
+        return ["Redemption schedule (Midnight redemption API): no thaws listed."]
+    latest = (result.get("night") or {}).get("tx")
+    lines = ["Redemption schedule (Midnight redemption API):"]
+    for t in schedule["thaws"]:
+        line = f"- {t['date']}: {t['amount']}, {t['status']}"
+        if t["tx"]:
+            line += f" (tx {t['tx']}{', the latest NIGHT receipt' if t['tx'] == latest else ''})"
+        lines.append(line)
+    return lines
+
+
+async def lookup(url: str, address: str, client: httpx.AsyncClient, thaw_url: str = "") -> dict:
     started = time.monotonic()
     result = {"address": address, "ok": False, "reply": "", "error": None, "api_calls": [],
               "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
@@ -137,6 +222,8 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient) -> dict:
             result["tokens"] = data.get("tokens_used")
             result["night"], result["error"] = parse_receipt(result["reply"])
             result["ok"] = result["error"] is None
+            if result["ok"] and result["night"]["received"] and thaw_url:
+                result["thaw_schedule"] = await thaw_schedule(thaw_url, address, client)
     except httpx.TimeoutException:
         result["error"] = f"GridScan agent didn't answer within {int(LOOKUP_TIMEOUT)} seconds"
     except Exception as e:  # unreachable, bad JSON...
@@ -147,11 +234,11 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient) -> dict:
     return result
 
 
-async def lookups(url: str, addresses: list[str]) -> list[dict]:
+async def lookups(url: str, addresses: list[str], thaw_url: str = "") -> list[dict]:
     if not url or not addresses:
         return []
     async with httpx.AsyncClient(timeout=LOOKUP_TIMEOUT) as client:
-        return list(await asyncio.gather(*(lookup(url, a, client) for a in addresses)))
+        return list(await asyncio.gather(*(lookup(url, a, client, thaw_url) for a in addresses)))
 
 
 async def health(url: str) -> dict:
@@ -167,9 +254,10 @@ async def health(url: str) -> dict:
 
 def section(results: list[dict]) -> str:
     """Appended in code to both the summary and the suggested solution, so models can't reword it."""
-    return "\n".join(f"On-chain check (GridScan agent, live at {r['checked_at']}) for {r['address']}: "
-                     f"{night_line(r)}." for r in results)
+    return "\n\n".join("\n".join([f"On-chain check (GridScan agent, live at {r['checked_at']}) for {r['address']}: "
+                                   f"{night_line(r)}.", *thaw_lines(r)]) for r in results)
 
 
 def draft_context(results: list[dict]) -> list[dict]:
-    return [{"address": r["address"], "checked_at": r["checked_at"], "night": night_line(r)} for r in results]
+    return [{"address": r["address"], "checked_at": r["checked_at"], "night": night_line(r),
+             **({"redemption_schedule": thaw_lines(r)} if r.get("thaw_schedule") else {})} for r in results]
