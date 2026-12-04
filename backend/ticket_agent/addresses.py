@@ -155,3 +155,13 @@ def note_lines(checks: list[dict]) -> list[str]:
 def defuse_markers(body: str) -> str:
     """Ticket text can't pass itself off as a code check."""
     return body.replace("Address check (by", "Address check [quoted from the ticket] (by")
+
+
+def cardano_payment_kind(address: str) -> str | None:
+    """"script" when a valid Cardano address is paid to a script (smart contract) credential, "wallet" when it's
+    paid to a key (an ordinary wallet), None when it isn't a valid bech32 payment address (e.g. Byron, stake)."""
+    if not check_cardano(address)["ok"]:
+        return None
+    payload = _to_bytes([_BECH32.index(ch) for ch in address.rpartition("1")[2]][:-6])
+    kind = payload[0] >> 4
+    return None if kind > 7 else ("script" if kind % 2 else "wallet")  # odd header types: script payment part

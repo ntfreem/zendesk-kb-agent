@@ -1,5 +1,5 @@
 """Offline checks for the Cardano and Ethereum address checks added to the thread."""
-from ticket_agent.addresses import MARKER, check_cardano, check_ethereum, find_addresses, keccak256
+from ticket_agent.addresses import MARKER, cardano_payment_kind, check_cardano, check_ethereum, find_addresses, keccak256
 from ticket_agent.thread import chunk_thread, normalize_comments, thread_text
 
 # CIP-19 test vectors and the address from ticket 9490 (which the model called "may be truncated").
@@ -80,3 +80,12 @@ def test_split_comment_has_checks_once_on_its_last_part():
     chunks = chunk_thread(normalize_comments({"comments": [{"id": 1, "body": body}]}), 2000)
     assert len(chunks) > 1
     assert [MARKER in c["text"] for c in chunks].count(True) == 1 and MARKER in chunks[-1]["text"]
+
+
+def test_cardano_payment_kind():
+    assert cardano_payment_kind(ADDR) == "wallet"
+    assert cardano_payment_kind("addr1z9vcd07vpjluvr0v3hu8w9wvjhgrs9a2cwrtp6wn8ksrkwdupxn4zhk8hgglw7dke837q6xtuxs03eatv5d8"
+                                "jz9hfh6q78w299") == "script"
+    assert cardano_payment_kind("addr1vx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzers66hrl8") == "wallet"  # enterprise
+    assert cardano_payment_kind("stake1uyehkck0lajq8gr28t9uxnuvgcqrc6070x3k9r8048z8y5gh6ffgw") is None
+    assert cardano_payment_kind(ADDR[:-5]) is None
