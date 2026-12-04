@@ -441,10 +441,14 @@ class KnowledgeBase:
                 "WHERE s.instance_id = $1 AND s.id = ANY($2::text[])", instance_id, source_ids)
         return {r["id"]: dict(r) for r in rows}
 
-    async def draft_evidence(self, query: str, instance_id: str, linked_ids: list[str]) -> dict:
-        """All four group searches in priority order, plus linked entries that weren't sent."""
+    async def draft_evidence(self, query: str, instance_id: str, linked_ids: list[str],
+                             ticket_id=None) -> dict:
+        """All four group searches in priority order, plus linked entries that weren't sent.
+        ticket_id: the ticket being analysed. Its own saved solutions are left out: evidence about a
+        ticket can't come from an earlier analysis of the same ticket."""
         linked = frozenset(linked_ids or [])
-        evidence, sent = {}, set()
+        own = str(ticket_id).strip() if ticket_id is not None and str(ticket_id).strip() else None
+        evidence, sent, own_left_out = {}, set(), set()
         try:
             reference = await self.reference_scores(query, instance_id) if linked else None
         except Exception as e:
@@ -456,6 +460,9 @@ class KnowledgeBase:
             except Exception as e:
                 logger.error(f"KB search failed group={group}: {e}")
                 ranked = []
+            if own is not None:
+                own_left_out |= {r["source_id"] for r in ranked if str(solution_ticket(r)) == own}
+                ranked = [r for r in ranked if str(solution_ticket(r)) != own]
             if group == "ticket_solutions":
                 ranked = await self.pair_solution_evidence(instance_id, ranked)
             context, used = self.group_context(ranked, group)
@@ -469,8 +476,10 @@ class KnowledgeBase:
             }
             sent |= {e["source_id"] for e in used}
         excluded = [{**entry_view(src), "linked": True}
-                    for src in (await self.linkable_sources(instance_id, sorted(linked - sent))).values()]
+                    for src in (await self.linkable_sources(instance_id, sorted(linked - sent))).values()
+                    if own is None or str(solution_ticket(src)) != own]
         evidence["linked_not_sent"] = sorted(excluded, key=lambda e: (e["title"] or "").lower())
+        evidence["own_ticket_left_out"] = sorted(own_left_out)
         return evidence
 
     # ── browsing ──

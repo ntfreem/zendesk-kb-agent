@@ -210,7 +210,8 @@ class TicketAnalysisAgent:
                 query = self.kb_query(understanding)
                 summary_task = asyncio.create_task(self.summarize(llm, model, ticket, understanding, request,
                                                                   chain_task))
-                evidence = await self.kb.draft_evidence(query, instance_id, request.get("linked_source_ids") or []) \
+                evidence = await self.kb.draft_evidence(query, instance_id, request.get("linked_source_ids") or [],
+                                                        ticket.get("id")) \
                     if query else {g: {"context": "", "entries": [], "candidates": 0, "ranked": []}
                                    for g in KB_DRAFT_GROUPS} | {"linked_not_sent": []}
                 t2 = time.monotonic()
@@ -242,7 +243,9 @@ class TicketAnalysisAgent:
                                                             "thaw_schedule")},
                              "line": onchain.night_line(r), "redemption_schedule": onchain.thaw_lines(r)} for r in chain],
                 "sources": {**{g: evidence[g]["entries"] for g in KB_DRAFT_GROUPS},
-                            "linked_not_sent": evidence["linked_not_sent"]},
+                            "linked_not_sent": evidence["linked_not_sent"],
+                            # this ticket's own saved solutions, never used as evidence for itself
+                            "own_ticket_left_out": evidence.get("own_ticket_left_out", [])},
                 "source_groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}
                                   for i, g in enumerate(KB_DRAFT_GROUPS, 1)],
                 "warnings": await self.warnings(instance_id),
