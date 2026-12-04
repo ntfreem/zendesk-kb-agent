@@ -233,5 +233,15 @@ def test_no_schedule_lookup_without_night_and_failures_are_shown():
         odd, _ = _lookup_with_thaws(REPLY, thaw_body=body)
         assert onchain.thaw_lines(odd) == ["Redemption schedule not checked (redemption API's answer wasn't in the "
                                            "expected form)."]
+    # Ticket 9541: an address that received NIGHT by transfer has no thaws; the API answers HTTP 400.
+    none_found, _ = _lookup_with_thaws(REPLY, thaw_status=400, thaw_body={
+        "info": "Nothing found for the provided address: CheckNotFound", "type": "no_redeemable_thaws"})
+    assert onchain.thaw_lines(none_found) == [
+        "Redemption schedule (Midnight redemption API): nothing found for this address (no redeemable thaws)."]
+    other, _ = _lookup_with_thaws(REPLY, thaw_status=400, thaw_body={"info": "bad", "type": "invalid_address"})
+    assert onchain.thaw_lines(other) == [
+        "Redemption schedule not checked (redemption API returned HTTP 400, invalid_address)."]
+    odd, _ = _lookup_with_thaws(REPLY, thaw_status=400, thaw_body={"type": "<script>"})
+    assert onchain.thaw_lines(odd) == ["Redemption schedule not checked (redemption API returned HTTP 400)."]
     empty, _ = _lookup_with_thaws(REPLY, thaw_body={"thaws": []})
     assert onchain.thaw_lines(empty) == ["Redemption schedule (Midnight redemption API): no thaws listed."]

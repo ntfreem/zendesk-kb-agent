@@ -76,6 +76,9 @@ THAW_HEADERS = {
 }
 _THAW_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 _THAW_STATUS = re.compile(r"^[A-Za-z][A-Za-z _-]{0,29}$")
+_ERROR_TYPE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,59}$")
+# HTTP 400 with this type is the API's answer for an address it has no thaws for, not a failure.
+NO_THAWS_TYPE = "no_redeemable_thaws"
 
 
 _BLOCK_TIME = re.compile(r"\bblock_time\s*[=:]\s*`?(\d{9,11})`?")
@@ -166,12 +169,24 @@ def parse_thaws(data) -> list[dict] | None:
     return sorted(out, key=lambda t: t["date"])
 
 
+def _error_type(response: httpx.Response) -> str | None:
+    """The API's error "type" (e.g. no_redeemable_thaws), only when it's a plain identifier."""
+    try:
+        kind = response.json().get("type")
+    except Exception:
+        return None
+    return kind if isinstance(kind, str) and _ERROR_TYPE.match(kind) else None
+
+
 async def thaw_schedule(thaw_url: str, address: str, client: httpx.AsyncClient) -> dict:
     result = {"ok": False, "thaws": [], "error": None}
     try:
         response = await client.get(thaw_url.format(address=address), headers=THAW_HEADERS, timeout=THAW_TIMEOUT)
         if response.status_code != 200:
-            result["error"] = f"redemption API returned HTTP {response.status_code}"
+            kind = _error_type(response)
+            if response.status_code == 400 and kind == NO_THAWS_TYPE:
+                return {"ok": True, "thaws": [], "error": None, "none_found": True}
+            result["error"] = f"redemption API returned HTTP {response.status_code}" + (f", {kind}" if kind else "")
         elif (thaws := parse_thaws(response.json())) is None:
             result["error"] = "redemption API's answer wasn't in the expected form"
         else:
@@ -192,6 +207,8 @@ def thaw_lines(result: dict) -> list[str]:
         return []
     if not schedule["ok"]:
         return [f"Redemption schedule not checked ({schedule['error']})."]
+    if schedule.get("none_found"):
+        return ["Redemption schedule (Midnight redemption API): nothing found for this address (no redeemable thaws)."]
     if not schedule["thaws"]:
         return ["Redemption schedule (Midnight redemption API): no thaws listed."]
     latest = (result.get("night") or {}).get("tx")
