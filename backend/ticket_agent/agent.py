@@ -240,8 +240,9 @@ class TicketAnalysisAgent:
                 "summary": summary,
                 "solution": solution,
                 "onchain": [{**{k: r.get(k) for k in ("address", "ok", "checked_at", "error", "night",
-                                                            "thaw_schedule")},
-                             "line": onchain.night_line(r), "redemption_schedule": onchain.thaw_lines(r)} for r in chain],
+                                                            "thaw_schedule", "receipt_source")},
+                             "line": onchain.night_line(r), "redemption_schedule": onchain.thaw_lines(r),
+                             "receipt_source_line": onchain.source_lines(r)} for r in chain],
                 "sources": {**{g: evidence[g]["entries"] for g in KB_DRAFT_GROUPS},
                             "linked_not_sent": evidence["linked_not_sent"],
                             # this ticket's own saved solutions, never used as evidence for itself

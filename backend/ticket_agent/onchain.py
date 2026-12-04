@@ -8,7 +8,9 @@ transactions, with the exact API calls spelled out so it fits in the GridScan ag
 The answer is parsed in code, the latest receipt is chosen in code into one fixed line ("Latest NIGHT receipt: ..." or "No NIGHT
 received"), which is appended to both the summary and the suggested solution. Lookups run while the thread is read.
 When the address received NIGHT, its Midnight redemption (thaw) schedule is then fetched directly from the Midnight
-redemption API and listed under that line, in both outputs.
+redemption API and listed under that line, in both outputs. At the same time the latest receipt's transaction is
+fetched raw through the GridScan agent, and code works out who sent the NIGHT (a script address, as in a redemption
+payout, or an ordinary wallet) and explains it together with the schedule.
 
 This question is specific to this agent: the GridScan agent itself and its other users are unchanged.
 """
@@ -20,6 +22,8 @@ import uuid
 from datetime import datetime, timezone
 
 import httpx
+
+from .addresses import cardano_payment_kind
 
 logger = logging.getLogger("ticket_agent.onchain")
 
@@ -76,6 +80,8 @@ THAW_HEADERS = {
 }
 _THAW_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 _THAW_STATUS = re.compile(r"^[A-Za-z][A-Za-z _-]{0,29}$")
+SOURCE_QUESTION = "/raw Make exactly one API call, GET /api/txs/{tx}/utxos, and nothing else. Then reply only: done"
+_ADDRESS = re.compile(r"^[A-Za-z0-9_]{20,130}$")
 _ERROR_TYPE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,59}$")
 # HTTP 400 with this type is the API's answer for an address it has no thaws for, not a failure.
 NO_THAWS_TYPE = "no_redeemable_thaws"
@@ -200,6 +206,109 @@ async def thaw_schedule(thaw_url: str, address: str, client: httpx.AsyncClient) 
     return result
 
 
+def parse_source(data, address: str, tx: str) -> dict | None:
+    """Who spent NIGHT into the receipt tx, from its raw inputs: [{address, kind, utxos: [raw NIGHT per UTxO]}]."""
+    if not isinstance(data, dict) or not isinstance(data.get("inputs"), list) or data.get("hash") not in (None, tx):
+        return None
+    senders: dict[str, list[int]] = {}
+    for i in data["inputs"]:
+        if not isinstance(i, dict) or not isinstance(i.get("address"), str) or not _ADDRESS.match(i["address"]) \
+                or not isinstance(i.get("amount"), list) or i.get("collateral") or i.get("reference"):
+            if isinstance(i, dict) and (i.get("collateral") or i.get("reference")):
+                continue  # collateral and reference inputs aren't spent into the tx
+            return None
+        for a in i["amount"]:
+            if isinstance(a, dict) and a.get("unit") == NIGHT_UNIT:
+                if not str(a.get("quantity", "")).isdigit():
+                    return None
+                senders.setdefault(i["address"], []).append(int(a["quantity"]))
+    return {"senders": [{"address": a, "kind": "self" if a == address else (cardano_payment_kind(a) or "unknown"),
+                         "utxos": q} for a, q in senders.items()]}
+
+
+async def receipt_source(url: str, address: str, tx: str, client: httpx.AsyncClient) -> dict:
+    """The latest receipt's raw transaction, fetched through the GridScan agent; the reading is done here in code."""
+    result = {"ok": False, "tx": tx, "senders": [], "error": None}
+    try:
+        response = await client.post(f"{url}/api/chat", json={"message": SOURCE_QUESTION.format(tx=tx),
+                                                             "session_id": f"ticket-agent-{uuid.uuid4().hex}"})
+        if response.status_code != 200:
+            result["error"] = f"GridScan agent returned HTTP {response.status_code}"
+        else:
+            raw = response.json().get("raw_json") or []
+            data = next((e.get("data") for e in raw if isinstance(e, dict)
+                         and str(e.get("endpoint", "")).endswith(f"/txs/{tx}/utxos")), None)
+            parsed = parse_source(data, address, tx) if data is not None else None
+            if data is None:
+                result["error"] = "GridScan agent didn't return the transaction"
+            elif parsed is None:
+                result["error"] = "the transaction wasn't in the expected form"
+            else:
+                result.update(ok=True, **parsed)
+    except httpx.TimeoutException:
+        result["error"] = f"GridScan agent didn't answer within {int(LOOKUP_TIMEOUT)} seconds"
+    except Exception as e:
+        result["error"] = f"GridScan agent isn't reachable: {type(e).__name__}"
+    if result["error"]:
+        logger.warning(f"Receipt source failed for {address[:12]}…: {result['error']}")
+    return result
+
+
+def _short_tx(tx: str) -> str:
+    return f"{tx[:8]}…{tx[-4:]}"
+
+
+def _utxos(quantities: list[int]) -> str:
+    if len(quantities) == 1:
+        return f"1 UTxO of {night_amount(quantities[0])}"
+    if len(set(quantities)) == 1:
+        return f"{len(quantities)} UTxOs of {night_amount(quantities[0])} each"
+    return f"{len(quantities)} UTxOs totalling {night_amount(sum(quantities))}"
+
+
+_KIND_WORDS = {"script": "a script (smart contract) address", "wallet": "an ordinary wallet address",
+               "unknown": "an address of a type this check can't read"}
+
+
+def source_lines(result: dict) -> list[str]:
+    """Where the latest NIGHT receipt came from, read in code from the raw transaction, and what that means
+    alongside the redemption schedule. Inferences are worded as such."""
+    source = result.get("receipt_source")
+    if not source:
+        return []
+    head = f"Source of the latest NIGHT receipt (tx {_short_tx(source['tx'])})"
+    if not source["ok"]:
+        return [f"{head} not checked ({source['error']})."]
+    others = [s for s in source["senders"] if s["kind"] != "self"]
+    if not others:
+        return [f"{head}: the NIGHT came from this same address (moved between its own UTxOs), not from elsewhere."]
+    parts = [f"{_KIND_WORDS[s['kind']]}, {s['address']}, as {_utxos(s['utxos'])}" for s in others]
+    text = f"{head}: the NIGHT came from {'; and from '.join(parts)}."
+    kinds = {s["kind"] for s in others}
+    schedule = result.get("thaw_schedule") or {}
+    thaw = next((t for t in schedule.get("thaws") or [] if t["tx"] == source["tx"]), None)
+    several = len(others) > 1
+    if kinds == {"script"}:
+        text += " That is what a redemption payout looks like."
+        if thaw:
+            text += f" It matches the {thaw['status']} thaw of {thaw['date']} in the redemption schedule."
+    elif kinds == {"wallet"}:
+        text += " That looks like a plain wallet-to-wallet transfer, not a redemption payout."
+        if schedule.get("none_found"):
+            text += (" That fits the redemption API having nothing for this address: it doesn't appear to have "
+                     "redeemed anything itself. If the customer has an allocation, it's probably registered to "
+                     f"another address, possibly {'one of the sending addresses' if several else 'the sending address'}. "
+                     "This is an inference from the chain data, so confirm it with the customer.")
+        elif thaw:
+            text += (f" Yet the redemption schedule lists this tx as the {thaw['status']} thaw of {thaw['date']}, "
+                     "so check the two against each other.")
+        elif schedule.get("thaws"):
+            text += " The redemption schedule lists thaws for this address, so this transfer is separate from them."
+    else:
+        text += " It came from more than one kind of address, so it isn't clearly a redemption payout or a transfer."
+    return [text]
+
+
 def thaw_lines(result: dict) -> list[str]:
     """The redemption schedule shown under the NIGHT line (only for addresses that received NIGHT)."""
     schedule = result.get("thaw_schedule")
@@ -239,8 +348,13 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient, thaw_url: st
             result["tokens"] = data.get("tokens_used")
             result["night"], result["error"] = parse_receipt(result["reply"])
             result["ok"] = result["error"] is None
-            if result["ok"] and result["night"]["received"] and thaw_url:
-                result["thaw_schedule"] = await thaw_schedule(thaw_url, address, client)
+            if result["ok"] and result["night"]["received"]:
+                source = receipt_source(url, address, result["night"]["tx"], client)
+                if thaw_url:
+                    result["thaw_schedule"], result["receipt_source"] = await asyncio.gather(
+                        thaw_schedule(thaw_url, address, client), source)
+                else:
+                    result["receipt_source"] = await source
     except httpx.TimeoutException:
         result["error"] = f"GridScan agent didn't answer within {int(LOOKUP_TIMEOUT)} seconds"
     except Exception as e:  # unreachable, bad JSON...
@@ -272,9 +386,10 @@ async def health(url: str) -> dict:
 def section(results: list[dict]) -> str:
     """Appended in code to both the summary and the suggested solution, so models can't reword it."""
     return "\n\n".join("\n".join([f"On-chain check (GridScan agent, live at {r['checked_at']}) for {r['address']}: "
-                                   f"{night_line(r)}.", *thaw_lines(r)]) for r in results)
+                                   f"{night_line(r)}.", *thaw_lines(r), *source_lines(r)]) for r in results)
 
 
 def draft_context(results: list[dict]) -> list[dict]:
     return [{"address": r["address"], "checked_at": r["checked_at"], "night": night_line(r),
-             **({"redemption_schedule": thaw_lines(r)} if r.get("thaw_schedule") else {})} for r in results]
+             **({"redemption_schedule": thaw_lines(r)} if r.get("thaw_schedule") else {}),
+             **({"latest_receipt_source": source_lines(r)} if r.get("receipt_source") else {})} for r in results]
