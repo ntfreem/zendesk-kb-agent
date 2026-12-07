@@ -54,7 +54,7 @@ export default function Operator({ health }) {
   const [tab, setTab] = useState("json");
   const [ticketJson, setTicketJson] = useState("");
   const [query, setQuery] = useState("");
-  const [s, setS] = useState({ instance_id: "demo", model: "claude-sonnet-5-5", linked: "", chunk_chars: 16000, persona: "", bot_name: "",
+  const [s, setS] = useState({ instance_id: process.env.REACT_APP_DEFAULT_INSTANCE_ID || "demo", model: "claude-sonnet-5-5", linked: "", chunk_chars: 16000, persona: "", bot_name: "",
     custom_instructions: "", summary_instructions: "", dry_run: false, api_key: sessionStorage.getItem("anthropic_api_key") || "" });
   const set = (patch) => setS((p) => ({ ...p, ...patch }));
   const [result, setResult] = useState(null);

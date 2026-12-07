@@ -42,7 +42,7 @@ const SearchTester = ({ instance }) => {
 };
 
 export default function KbExplorer({ health }) {
-  const [instance, setInstance] = useState("demo");
+  const [instance, setInstance] = useState(process.env.REACT_APP_DEFAULT_INSTANCE_ID || "demo");
   const [status, setStatus] = useState(null);
   const [entries, setEntries] = useState([]);
   const [q, setQ] = useState("");
