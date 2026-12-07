@@ -6,7 +6,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-from . import guard, onchain, prompts
+from . import guard, highlights, onchain, prompts
 from .samples import SAMPLE_KB
 from .config import AgentConfig
 from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KnowledgeBase
@@ -138,7 +138,9 @@ class TicketAnalysisAgent:
     def _normalize(data: dict) -> dict:
         if data.get("status") != "supported" or not (data.get("draft") or "").strip():
             return {"status": "needs_agent_review", "draft": NEEDS_REVIEW, "reason": data.get("reason") or ""}
-        return {"status": "supported", "draft": data["draft"], "reason": data.get("reason") or ""}
+        used = [str(t) for t in data.get("tech_notes_used") or [] if isinstance(t, str) and t.strip()][:10]
+        return {"status": "supported", "draft": data["draft"], "reason": data.get("reason") or "",
+                "tech_notes_used": used}
 
     async def warnings(self, instance_id: str | None) -> list[dict]:
         """Anything that makes this run differ from real Claude + the user's own ParadeDB KB."""
@@ -201,7 +203,8 @@ class TicketAnalysisAgent:
             summary_task = None
             # Live chain lookups run while the thread is read; they need only the code's address checks.
             chain_task = asyncio.create_task(onchain.lookups(
-                self.config.gridscan_agent_url, onchain.addresses_to_check(all_comments)))
+                self.config.gridscan_agent_url, onchain.addresses_to_check(all_comments),
+                self.config.midnight_thaw_url))
             try:
                 understanding, passes, full, comments = await self.build_understanding(
                     llm, model, ticket, max(2000, chunk_chars))
@@ -209,7 +212,8 @@ class TicketAnalysisAgent:
                 query = self.kb_query(understanding)
                 summary_task = asyncio.create_task(self.summarize(llm, model, ticket, understanding, request,
                                                                   chain_task))
-                evidence = await self.kb.draft_evidence(query, instance_id, request.get("linked_source_ids") or []) \
+                evidence = await self.kb.draft_evidence(query, instance_id, request.get("linked_source_ids") or [],
+                                                        ticket.get("id")) \
                     if query else {g: {"context": "", "entries": [], "candidates": 0, "ranked": []}
                                    for g in KB_DRAFT_GROUPS} | {"linked_not_sent": []}
                 t2 = time.monotonic()
@@ -217,6 +221,24 @@ class TicketAnalysisAgent:
                 solution, draft_prompt = await self.suggest(llm, model, ticket, understanding, evidence, request,
                                                             comments, chain)
                 summary, summary_debug = await summary_task
+                # Added in code: the destination-address warning on top, the Tech Notes in full below.
+                spam = highlights.spam_flag(request)
+                destination = highlights.destination_address(understanding, all_comments)
+                if spam:  # don't ask a suspected spammer for an address
+                    destination["warning"] = None
+                tech_notes = highlights.pick_tech_notes(solution, evidence["knowledge"]["entries"]) \
+                    if understanding["current_issue"].get("has_open_issue") else []
+                try:
+                    note_texts = await self.kb.source_texts(instance_id, [n["source_id"] for n in tech_notes])
+                except Exception as e:
+                    logger.error(f"Tech Note text lookup failed: {e}")
+                    note_texts = {}
+                if notes_section := highlights.tech_note_section(tech_notes, note_texts):
+                    summary = f"{summary.rstrip()}\n\n{notes_section}"
+                if destination["warning"]:
+                    summary = f"{destination['warning']}\n\n{summary.lstrip()}"
+                if banner := highlights.spam_banner(spam):  # first thing in the summary
+                    summary = f"{banner}\n\n{summary.lstrip()}"
                 if chain:  # the same fixed line(s), added in code, in both outputs
                     summary = f"{summary.rstrip()}\n\n{onchain.section(chain)}"
                     solution["draft"] = f"{solution['draft'].rstrip()}\n\n{onchain.section(chain)}"
@@ -236,11 +258,18 @@ class TicketAnalysisAgent:
                 "ticket_id": ticket.get("id"),
                 "understanding": understanding,
                 "summary": summary,
+                "tech_notes": tech_notes,
+                "destination_address": destination,
+                "spam": spam,
                 "solution": solution,
-                "onchain": [{**{k: r.get(k) for k in ("address", "ok", "checked_at", "error", "night")},
-                             "line": onchain.night_line(r)} for r in chain],
+                "onchain": [{**{k: r.get(k) for k in ("address", "ok", "checked_at", "error", "night",
+                                                            "thaw_schedule", "receipt_source")},
+                             "line": onchain.night_line(r), "redemption_schedule": onchain.thaw_lines(r),
+                             "receipt_source_line": onchain.source_lines(r)} for r in chain],
                 "sources": {**{g: evidence[g]["entries"] for g in KB_DRAFT_GROUPS},
-                            "linked_not_sent": evidence["linked_not_sent"]},
+                            "linked_not_sent": evidence["linked_not_sent"],
+                            # this ticket's own saved solutions, never used as evidence for itself
+                            "own_ticket_left_out": evidence.get("own_ticket_left_out", [])},
                 "source_groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}
                                   for i, g in enumerate(KB_DRAFT_GROUPS, 1)],
                 "warnings": await self.warnings(instance_id),

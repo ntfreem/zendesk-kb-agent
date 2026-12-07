@@ -158,7 +158,7 @@ def test_report_is_appended_to_summary_and_given_to_the_draft(monkeypatch):
 
     asked = []
 
-    async def fake_lookup(url, address, client):
+    async def fake_lookup(url, address, client, thaw_url=""):
         asked.append((url, address))
         night, error = onchain.parse_receipt(onchain.with_dates(REPLY))
         return {"address": address, "ok": True, "reply": REPLY, "night": night, "error": error, "api_calls": [],
@@ -218,3 +218,135 @@ def test_chat_customer_name_from_the_request_and_unknown_names():
     named = normalize_comments(_chat_ticket(first="Hello", requester={"name": "Jo Bloggs"}))
     assert onchain.addresses_to_check(named) == [ADDR]
     assert onchain.addresses_to_check(normalize_comments(_chat_ticket(first="Hello"))) == []  # who's the customer?
+
+
+# Shaped like the redemption API's answer for ticket 9533's address (raw amounts, 6 decimals).
+THAWS = {"numberOfClaimedAllocations": 0, "thaws": [
+    {"amount": 46832755610, "status": "confirmed", "thawing_period_start": "2026-08-18T00:00:00Z", "transaction_id": TX},
+    {"amount": 2858868785, "status": "skipped", "thawing_period_start": "2026-02-19T00:00:00Z", "transaction_id": None},
+    {"amount": 5717737570, "status": "Pending", "thawing_period_start": "2026-11-16T00:00:00Z", "transaction_id": MID_TX}]}
+THAW_URL = "https://thaws.example/thaws/{address}/schedule"
+
+
+SCRIPT = "addr1z9vcd07vpjluvr0v3hu8w9wvjhgrs9a2cwrtp6wn8ksrkwdupxn4zhk8hgglw7dke837q6xtuxs03eatv5d8jz9hfh6q78w299"
+
+
+def _utxo(address, night=None, **extra):
+    amount = [{"unit": "lovelace", "quantity": "1176630"}] + (
+        [{"unit": onchain.NIGHT_UNIT, "quantity": str(night)}] if night is not None else [])
+    return {"address": address, "amount": amount, **extra}
+
+
+# Shaped like ticket 9533's receipt: NIGHT paid out from a script address.
+PAYOUT = {"hash": TX, "inputs": [_utxo(SCRIPT, 46832755610), _utxo(ADDR3)], "outputs": [_utxo(ADDR, 46832755610)]}
+
+
+def _lookup_with_thaws(reply, thaw_status=200, thaw_body=THAWS, source=PAYOUT, source_endpoint=None):
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "thaws.example":
+            seen.append(request)
+            return httpx.Response(thaw_status, json=thaw_body)
+        message = json.loads(request.content)["message"]
+        if message.startswith("/raw"):
+            assert f"GET /api/txs/{TX}/utxos" in message
+            endpoint = source_endpoint or f"GET /api/txs/{TX}/utxos"
+            return httpx.Response(200, json={"reply": "done", "tool_calls": [],
+                                             "raw_json": [{"endpoint": endpoint, "data": source}]})
+        return httpx.Response(200, json={"reply": reply, "tool_calls": []})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await onchain.lookup("http://gridscan", ADDR, client, THAW_URL)
+    return asyncio.run(run()), seen
+
+
+def test_night_received_adds_the_redemption_schedule():
+    result, seen = _lookup_with_thaws(REPLY)
+    assert [str(r.url) for r in seen] == [f"https://thaws.example/thaws/{ADDR}/schedule"]
+    assert seen[0].headers["origin"] == "https://redeem.midnight.gd"
+    assert onchain.thaw_lines(result) == [
+        "Redemption schedule (Midnight redemption API):",
+        "- 2026-02-19: 2,858.868785 NIGHT, skipped",
+        f"- 2026-08-18: 46,832.755610 NIGHT, confirmed (tx {TX}, the latest NIGHT receipt)",  # matches GridScan
+        f"- 2026-11-16: 5,717.737570 NIGHT, pending (tx {MID_TX})"]
+    assert onchain.section([result]) == "\n".join([
+        f"On-chain check (GridScan agent, live at {result['checked_at']}) for {ADDR}: {LINE}.",
+        *onchain.thaw_lines(result), *onchain.source_lines(result)])
+    assert onchain.draft_context([result])[0]["redemption_schedule"] == onchain.thaw_lines(result)
+
+
+def test_no_schedule_lookup_without_night_and_failures_are_shown():
+    none, seen = _lookup_with_thaws("NIGHT receipts: none")
+    assert seen == [] and onchain.thaw_lines(none) == [] and "redemption_schedule" not in onchain.draft_context([none])[0]
+    blocked, _ = _lookup_with_thaws(REPLY, thaw_status=403)
+    assert blocked["ok"] and onchain.thaw_lines(blocked) == [
+        "Redemption schedule not checked (redemption API returned HTTP 403)."]
+    for body in ({"thaws": [{"amount": "1", "status": "confirmed", "thawing_period_start": "2026-01-01"}]},
+                 {"thaws": [{"amount": 1, "status": "<b>x</b>", "thawing_period_start": "2026-01-01"}]},
+                 {"thaws": [{"amount": 1, "status": "ok", "thawing_period_start": "2026-01-01", "transaction_id": "x"}]},
+                 {"error": "nope"}):
+        odd, _ = _lookup_with_thaws(REPLY, thaw_body=body)
+        assert onchain.thaw_lines(odd) == ["Redemption schedule not checked (redemption API's answer wasn't in the "
+                                           "expected form)."]
+    # Ticket 9541: an address that received NIGHT by transfer has no thaws; the API answers HTTP 400.
+    none_found, _ = _lookup_with_thaws(REPLY, thaw_status=400, thaw_body={
+        "info": "Nothing found for the provided address: CheckNotFound", "type": "no_redeemable_thaws"})
+    assert onchain.thaw_lines(none_found) == [
+        "Redemption schedule (Midnight redemption API): nothing found for this address (no redeemable thaws)."]
+    other, _ = _lookup_with_thaws(REPLY, thaw_status=400, thaw_body={"info": "bad", "type": "invalid_address"})
+    assert onchain.thaw_lines(other) == [
+        "Redemption schedule not checked (redemption API returned HTTP 400, invalid_address)."]
+    odd, _ = _lookup_with_thaws(REPLY, thaw_status=400, thaw_body={"type": "<script>"})
+    assert onchain.thaw_lines(odd) == ["Redemption schedule not checked (redemption API returned HTTP 400)."]
+    empty, _ = _lookup_with_thaws(REPLY, thaw_body={"thaws": []})
+    assert onchain.thaw_lines(empty) == ["Redemption schedule (Midnight redemption API): no thaws listed."]
+
+
+def test_receipt_from_a_script_address_is_a_redemption_payout():
+    result, _ = _lookup_with_thaws(REPLY)
+    assert onchain.source_lines(result) == [
+        f"Source of the latest NIGHT receipt (tx c1df20f8…f6a0): the NIGHT came from a script (smart contract) "
+        f"address, {SCRIPT}, as 1 UTxO of 46,832.755610 NIGHT. That is what a redemption payout looks like. "
+        f"It matches the confirmed thaw of 2026-08-18 in the redemption schedule."]
+    assert onchain.draft_context([result])[0]["latest_receipt_source"] == onchain.source_lines(result)
+
+
+def test_receipt_from_a_wallet_with_no_thaws_is_explained():
+    """Ticket 9541: two UTxOs from an ordinary wallet, and the redemption API has nothing for the address."""
+    transfer = {"hash": TX, "inputs": [_utxo(ADDR2, 37141127238), _utxo(ADDR3), _utxo(ADDR2, 37141127238),
+                                       _utxo(SCRIPT, 5, collateral=True)],
+                "outputs": [_utxo(ADDR, 74282254476)]}
+    result, _ = _lookup_with_thaws(REPLY, thaw_status=400, source=transfer,
+                                   thaw_body={"info": "Nothing found", "type": "no_redeemable_thaws"})
+    assert onchain.source_lines(result) == [
+        f"Source of the latest NIGHT receipt (tx c1df20f8…f6a0): the NIGHT came from an ordinary wallet address, "
+        f"{ADDR2}, as 2 UTxOs of 37,141.127238 NIGHT each. That looks like a plain wallet-to-wallet transfer, not a "
+        "redemption payout. That fits the redemption API having nothing for this address: it doesn't appear to have "
+        "redeemed anything itself. If the customer has an allocation, it's probably registered to another address, "
+        "possibly the sending address. This is an inference from the chain data, so confirm it with the customer."]
+    listed, _ = _lookup_with_thaws(REPLY, source=transfer)  # the schedule has thaws, but not this tx
+    assert onchain.source_lines(listed)[0].endswith(
+        "not a redemption payout. Yet the redemption schedule lists this tx as the confirmed thaw of 2026-08-18, "
+        "so check the two against each other.")
+
+
+def test_receipt_source_edge_cases():
+    own = {"hash": TX, "inputs": [_utxo(ADDR, 10**6)], "outputs": []}
+    assert onchain.source_lines(_lookup_with_thaws(REPLY, source=own)[0]) == [
+        "Source of the latest NIGHT receipt (tx c1df20f8…f6a0): the NIGHT came from this same address (moved "
+        "between its own UTxOs), not from elsewhere."]
+    mixed = {"hash": TX, "inputs": [_utxo(SCRIPT, 1), _utxo(ADDR2, 2), _utxo(ADDR2, 3)]}
+    line = onchain.source_lines(_lookup_with_thaws(REPLY, source=mixed)[0])[0]
+    assert "2 UTxOs totalling 0.000005 NIGHT" in line and line.endswith("isn't clearly a redemption payout or a transfer.")
+    for bad, why in (({"hash": TX, "inputs": [{"address": "<b>x</b>", "amount": []}]}, "wasn't in the expected form"),
+                     ({"hash": TX, "inputs": [_utxo(ADDR2, "1e9")]}, "wasn't in the expected form"),
+                     ({"hash": OLD_TX, "inputs": []}, "wasn't in the expected form")):
+        assert why in onchain.source_lines(_lookup_with_thaws(REPLY, source=bad)[0])[0]
+    other_call, _ = _lookup_with_thaws(REPLY, source_endpoint=f"GET /api/txs/{OLD_TX}/utxos")
+    assert onchain.source_lines(other_call) == [
+        "Source of the latest NIGHT receipt (tx c1df20f8…f6a0) not checked (GridScan agent didn't return the "
+        "transaction)."]
+    none, _ = _lookup_with_thaws("NIGHT receipts: none")
+    assert "receipt_source" not in none and onchain.source_lines(none) == []
