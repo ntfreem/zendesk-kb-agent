@@ -33,6 +33,8 @@ chmod 600 .env
 
 Fill in the values. Both the `serve` command and `uvicorn server:app` read this file. Real environment variables take precedence over it.
 
+On a machine that already runs BridgeBot, `scripts/connect_bridgebot.py` does this for you instead: it writes `backend/.env` with BridgeBot's `PARADEDB_URL`, its Anthropic key if it has one, a new access key and the test page origin, and puts `TICKET_AGENT_URL` and the same access key in BridgeBot's `backend/.env` (keeping a backup). Run `backend/.venv/bin/python scripts/connect_bridgebot.py` (add `--bridgebot <path>` if BridgeBot isn't in `~/discord-pro`, and `--force` to replace an existing `backend/.env`), then restart BridgeBot. It prints no secrets.
+
 | Setting | Required | What it is |
 | --- | --- | --- |
 | `DATABASE_URL` | yes | `postgresql://user:password@host:port/database` for the database holding the KB tables. |
@@ -43,6 +45,7 @@ Fill in the values. Both the `serve` command and `uvicorn server:app` read this 
 | `KB_MIN_SIMILARITY` | no | The minimum similarity for a semantic match. The default is `0.52`, the same as BridgeBot. |
 | `TRUSTED_PROXY_HOPS` | no | The number of reverse proxies in front of the agent, such as `1` behind nginx. The failed-key lockout uses it to find the real client address. The default is `0`. |
 | `GRIDSCAN_AGENT_URL` | no | The address of the GridScan agent, such as `http://127.0.0.1:8099`, for NIGHT-receipt lookups on customers' Cardano addresses. Leave it empty to turn the lookups off. |
+| `MIDNIGHT_THAW_URL` | no | The Midnight redemption API's thaw-schedule URL, with `{address}` in it. The default is `https://mainnet.prod.gd.midnighttge.io/thaws/{address}/schedule`. Set it empty to stop fetching redemption schedules. |
 | `FASTEMBED_CACHE` | no | Where the embedding model is stored. |
 
 ### Database permissions

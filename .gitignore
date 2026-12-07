@@ -99,3 +99,6 @@ pgdata/
 backend/.cache/
 !.env.example
 !**/.env.example
+
+# Python build metadata (pip install -e)
+*.egg-info/
