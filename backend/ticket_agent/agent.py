@@ -77,8 +77,11 @@ class TicketAnalysisAgent:
         chain = await chain_task if chain_task is not None else []
         if chain:
             summary_input["onchain_checks"] = onchain.draft_context(chain)
-        system = prompts.SUMMARY_SYSTEM + prompts.settings_prompt(
-            request.get("persona"), request.get("bot_name"), request.get("summary_instructions"), "summary")
+        if highlights.spam_flag(request):  # flagged as spam: a one-line description only
+            system = prompts.SPAM_SUMMARY_SYSTEM
+        else:
+            system = prompts.SUMMARY_SYSTEM + prompts.settings_prompt(
+                request.get("persona"), request.get("bot_name"), request.get("summary_instructions"), "summary")
         user = json.dumps(summary_input, indent=1)
         out = await llm.complete(model, system, user)
         return out["text"], {"input": summary_input, "system": system, "user": user, "usage": out["usage"]}
@@ -201,9 +204,11 @@ class TicketAnalysisAgent:
             llm = Claude(request.get("api_key") or self.config.anthropic_api_key, self.config.max_tokens)
             chunk_chars = int(request.get("chunk_chars") or self.config.chunk_chars)
             summary_task = None
+            spam = highlights.spam_flag(request)
             # Live chain lookups run while the thread is read; they need only the code's address checks.
+            # A ticket flagged as spam gets none.
             chain_task = asyncio.create_task(onchain.lookups(
-                self.config.gridscan_agent_url, onchain.addresses_to_check(all_comments),
+                self.config.gridscan_agent_url, [] if spam else onchain.addresses_to_check(all_comments),
                 self.config.midnight_thaw_url))
             try:
                 understanding, passes, full, comments = await self.build_understanding(
@@ -222,12 +227,12 @@ class TicketAnalysisAgent:
                                                             comments, chain)
                 summary, summary_debug = await summary_task
                 # Added in code: the destination-address warning on top, the Tech Notes in full below.
-                spam = highlights.spam_flag(request)
                 destination = highlights.destination_address(understanding, all_comments)
-                if spam:  # don't ask a suspected spammer for an address
+                if spam:  # flagged as spam: the banner and a one-line description, nothing else
                     destination["warning"] = None
+                    summary = highlights.one_line(summary)
                 tech_notes = highlights.pick_tech_notes(solution, evidence["knowledge"]["entries"]) \
-                    if understanding["current_issue"].get("has_open_issue") else []
+                    if understanding["current_issue"].get("has_open_issue") and not spam else []
                 try:
                     note_texts = await self.kb.source_texts(instance_id, [n["source_id"] for n in tech_notes])
                 except Exception as e:

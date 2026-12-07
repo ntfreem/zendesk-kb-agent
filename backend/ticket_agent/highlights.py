@@ -68,6 +68,13 @@ def spam_banner(flag: dict | None) -> str | None:
             f"if it is spam, don't answer it.**")
 
 
+def one_line(text: str, limit: int = 300) -> str:
+    """The first non-empty line, without formatting, capped: the description of a flagged ticket."""
+    line = next((l for l in (text or "").splitlines() if l.strip()), "")
+    line = " ".join(re.sub(r"[*_`#>]", "", line).split())
+    return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
+
+
 def customer_cardano_checks(comments: list[dict]) -> list[dict]:
     """The address checks of Cardano addresses the customer wrote (own comments and chat-transcript lines)."""
     out, seen = [], set()

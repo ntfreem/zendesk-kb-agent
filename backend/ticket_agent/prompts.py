@@ -108,6 +108,11 @@ def understanding_user(subject: str, status: str, carried: dict | None, chunk_te
     return "\n\n".join(parts)
 
 
+SPAM_SUMMARY_SYSTEM = f"""This support ticket has been flagged as spam. Using only the ticket account supplied, \
+describe in ONE short sentence (at most 25 words) what the message is, for example "Unsolicited offer of SEO \
+services with a link to an external site." Plain text on one line: no formatting, no advice, no second sentence. \
+{UNTRUSTED}"""
+
 SUMMARY_SYSTEM = f"""Summarize this support ticket for a support agent, using only the ticket account supplied \
 (it was built from the full thread, in order). Explain what happened and where things stand: the reported \
 issue(s), what has been resolved, what is still open, what the customer has already provided (so the agent does \
