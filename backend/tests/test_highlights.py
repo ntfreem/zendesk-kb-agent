@@ -1,0 +1,163 @@
+"""Tech Notes shown in the summary, and the missing destination-address warning (offline, stand-in models)."""
+import asyncio
+import json
+
+from ticket_agent import AgentConfig, TicketAnalysisAgent, highlights
+from ticket_agent import llm as llm_mod
+from ticket_agent.thread import normalize_comments
+
+ADDR = "addr1q8w9krzpnttrpm5atqfqf6j2wuchnurqexg2atvhh3mrtyehtv6dk3uy8m8rldzx024u40rupq7l8gfctrrdqxj6e3lqy3u3x6"
+TEST_ADDR = ("addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wy"
+             "wfgs68faae")
+SENT = [{"source_id": "faq1", "title": "What is a redemption?", "kind": "faq"},
+        {"source_id": "tn1", "title": "NIGHT redemption — wallet shows an outstanding allocation", "kind": "tech_note"},
+        {"source_id": "tn2", "title": "Lost destination address or recovery phrase", "kind": "tech_note"}]
+TEXTS = {"tn1": {"title": SENT[1]["title"], "content": "Skipped thaws can be redeemed later.\n\nSteps: 1. Check."},
+         "tn2": {"title": SENT[2]["title"], "content": "If the address is lost, support can't recover it."}}
+
+
+def test_tech_notes_the_solution_used_are_picked_by_title():
+    solution = {"status": "supported", "tech_notes_used": [
+        "Tech Note: lost destination address or recovery phrase", "What is a redemption?", "Invented note",
+        SENT[2]["title"]]}
+    picked = highlights.pick_tech_notes(solution, SENT)
+    assert picked == [{"source_id": "tn2", "title": SENT[2]["title"], "why": "used"}]  # FAQs, unknowns, repeats out
+    assert highlights.pick_tech_notes({"status": "supported", "tech_notes_used": []}, SENT) == []
+    assert highlights.tech_note_section(picked, TEXTS) == (
+        f"**Tech Note used by the suggested solution: {SENT[2]['title']}**\n"
+        "If the address is lost, support can't recover it.")
+
+
+def test_needs_review_shows_the_best_ranked_tech_note_as_possibly_relevant():
+    picked = highlights.pick_tech_notes({"status": "needs_agent_review"}, SENT)
+    assert picked == [{"source_id": "tn1", "title": SENT[1]["title"], "why": "best_match"}]
+    assert highlights.tech_note_section(picked, TEXTS).startswith(
+        "**Tech Note possibly relevant (the best-matching Tech Note; no solution was suggested): NIGHT redemption")
+    assert highlights.pick_tech_notes({"status": "needs_agent_review"}, SENT[:1]) == []
+    assert highlights.tech_note_section(picked, {}) == ""  # text not found (e.g. deactivated): nothing shown
+
+
+def _comments(*bodies, chat=None):
+    comments = [{"id": i, "author_id": 1, "body": b} for i, b in enumerate(bodies, 1)]
+    comments.append({"id": 99, "author_id": 2, "role": "agent", "body": f"Our example address: {ADDR}"})
+    if chat:
+        comments += [{"id": 50, "author_id": 1, "body": "Conversation with Jo Bloggs"},
+                     {"id": 51, "author_id": -1, "body": chat}]
+    return normalize_comments({"requester_id": 1, "comments": comments})
+
+
+NEEDED = {"needs_destination_address": True}
+
+
+def test_destination_address_warning():
+    missing = highlights.destination_address(NEEDED, _comments("My redemption failed."))
+    assert missing["warning"] == (
+        "**⚠ Destination address needed:** the customer hasn't given a Cardano destination address in this ticket. "
+        "Ask the customer for their full Cardano mainnet destination address (addr1…).")  # the agent's doesn't count
+    bad = highlights.destination_address(NEEDED, _comments(f"It's {ADDR[:-5]} and {TEST_ADDR}"))
+    assert bad["warning"] == (
+        "**⚠ Destination address needed:** the Cardano addresses the customer gave aren't valid mainnet addresses: "
+        "addr1q8w9krz…xj6e3lqy (checksum fails: the address is truncated, has extra characters or is mistyped); "
+        "addr_test1qz…gs68faae (a testnet address, not mainnet). "
+        "Ask the customer for their full Cardano mainnet destination address (addr1…).")
+    assert bad["failed"] == [ADDR[:-5], TEST_ADDR]
+    one = highlights.destination_address(NEEDED, _comments(f"It's {ADDR[:-5]}"))["warning"]
+    assert "the Cardano address the customer gave isn't a valid mainnet address: addr1q8w9krz…xj6e3lqy" in one
+    ok = highlights.destination_address(NEEDED, _comments(f"broken {ADDR[:-5]}, full one {ADDR}"))
+    assert ok["warning"] is None and ok["valid"] == [ADDR]
+    chat = highlights.destination_address(NEEDED, _comments("hi", chat=f"(10:00:00) Jo Bloggs: wallet {ADDR}"))
+    assert chat["warning"] is None
+    assert highlights.destination_address({"needs_destination_address": False}, _comments("hi"))["warning"] is None
+
+
+UNDERSTANDING = {"customer_requests": [], "resolved_issues": [],
+                 "current_issue": {"text": "Redemption failed", "refs": ["c1"], "has_open_issue": True},
+                 "unverified": [], "key_facts": [], "provided_by_customer": [], "corrections": [],
+                 "conflicts": [], "kb_search_query": "redemption failed", "needs_destination_address": True}
+
+
+def _run(monkeypatch, draft):
+    async def fake(self, model, system, user, schema=None):
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        if schema and "current_issue" in json.dumps(schema):
+            return {"text": "", "data": UNDERSTANDING, "usage": usage}
+        if schema:
+            return {"text": "", "data": draft, "usage": usage}
+        return {"text": "**Overview:** Redemption failed.", "data": None, "usage": usage}
+    monkeypatch.setattr(llm_mod.Claude, "complete", fake)
+    agent = TicketAnalysisAgent(AgentConfig(database_url="postgresql://x:y@127.0.0.1:1/none", anthropic_api_key="k"))
+    evidence = {g: {"context": "kb", "entries": [], "candidates": 0, "ranked": []}
+                for g in ("knowledge", "ticket_solutions", "urls", "documents")} | {"linked_not_sent": []}
+    evidence["knowledge"]["entries"] = SENT
+
+    async def draft_evidence(*a, **k):
+        return evidence
+
+    async def warnings(*a, **k):
+        return []
+
+    async def source_texts(instance_id, ids):
+        return {i: TEXTS[i] for i in ids}
+    agent.kb.draft_evidence, agent.warnings, agent.kb.source_texts = draft_evidence, warnings, source_texts
+    return asyncio.run(agent.analyze({"instance_id": "demo", "dry_run": True, "ticket": {
+        "requester_id": 1, "comments": [{"id": 1, "author_id": 1, "body": "My redemption failed."}]}}))
+
+
+def test_summary_gets_the_warning_on_top_and_the_tech_note_in_full(monkeypatch):
+    result = _run(monkeypatch, {"status": "supported", "draft": "Do the check.", "reason": "r",
+                                "tech_notes_used": [SENT[1]["title"]]})
+    summary = result["summary"]
+    assert summary.startswith("**⚠ Destination address needed:** the customer hasn't given")
+    assert summary.endswith(f"**Overview:** Redemption failed.\n\n**Tech Note used by the suggested solution: "
+                            f"{SENT[1]['title']}**\n{TEXTS['tn1']['content']}")
+    assert result["solution"]["draft"] == "Do the check."  # the solution itself is unchanged
+    assert result["tech_notes"] == [{"source_id": "tn1", "title": SENT[1]["title"], "why": "used"}]
+    assert result["destination_address"]["needed"] and result["destination_address"]["valid"] == []
+
+
+def test_needs_review_run_shows_a_possibly_relevant_tech_note(monkeypatch):
+    result = _run(monkeypatch, {"status": "needs_agent_review", "draft": "x", "reason": "r", "tech_notes_used": []})
+    assert "**Tech Note possibly relevant (the best-matching Tech Note; no solution was suggested): NIGHT" \
+        in result["summary"]
+
+
+def test_spam_banner():
+    assert highlights.spam_flag({}) is None and highlights.spam_flag({"spam": {"state": "clear"}}) is None
+    flag = highlights.spam_flag({"spam": {"state": "suspected", "reason": "SEO **offer**\n with a link."}})
+    assert flag == {"state": "suspected", "reason": "SEO offer with a link."}
+    assert highlights.spam_banner(flag) == (
+        "**⚠⚠ SUSPECTED SPAM ⚠⚠**\n**BridgeBot's spam check flagged this ticket as suspected spam. Reason: SEO offer "
+        "with a link. Review it and update the ticket before replying; if it is spam, don't answer it.**")
+    confirmed = highlights.spam_banner(highlights.spam_flag({"spam": {"state": "spam", "reason": ""}}))
+    assert confirmed.startswith("**⚠⚠ MARKED AS SPAM ⚠⚠**\n**An operator marked this ticket as spam in BridgeBot. "
+                                "Review it")
+
+
+def test_spam_banner_opens_the_summary_and_replaces_the_address_request(monkeypatch):
+    async def fake(self, model, system, user, schema=None):
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        if schema and "current_issue" in json.dumps(schema):
+            return {"text": "", "data": UNDERSTANDING, "usage": usage}
+        if schema:
+            return {"text": "", "data": {"status": "needs_agent_review", "draft": "x", "reason": "r",
+                                         "tech_notes_used": []}, "usage": usage}
+        return {"text": "**Overview:** Offer.", "data": None, "usage": usage}
+    monkeypatch.setattr(llm_mod.Claude, "complete", fake)
+    agent = TicketAnalysisAgent(AgentConfig(database_url="postgresql://x:y@127.0.0.1:1/none", anthropic_api_key="k"))
+    empty = {g: {"context": "", "entries": [], "candidates": 0, "ranked": []}
+             for g in ("knowledge", "ticket_solutions", "urls", "documents")} | {"linked_not_sent": []}
+
+    async def draft_evidence(*a, **k):
+        return empty
+
+    async def warnings(*a, **k):
+        return []
+    agent.kb.draft_evidence, agent.warnings = draft_evidence, warnings
+    from ticket_agent.api import AnalyzeRequest  # the field survives the API's request model
+    request = AnalyzeRequest(instance_id="demo", dry_run=True, spam={"state": "suspected", "reason": "SEO offer"},
+                             ticket={"requester_id": 1, "comments": [{"id": 1, "author_id": 1,
+                                                                      "body": "Buy backlinks"}]}).model_dump()
+    result = asyncio.run(agent.analyze(request))
+    assert result["summary"].startswith("**⚠⚠ SUSPECTED SPAM ⚠⚠**\n**BridgeBot's spam check flagged")
+    assert "Destination address needed" not in result["summary"] and result["destination_address"]["warning"] is None
+    assert result["spam"] == {"state": "suspected", "reason": "SEO offer"}

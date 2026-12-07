@@ -42,6 +42,12 @@ class Ticket(BaseModel):
     comments: list[Comment] = []
 
 
+class Spam(BaseModel):
+    """BridgeBot's spam review for the ticket: suspected (its AI check) or spam (an operator's decision)."""
+    state: str = Field(max_length=20)
+    reason: str = Field("", max_length=2000)
+
+
 class AnalyzeRequest(BaseModel):
     instance_id: str = Field(min_length=1)
     ticket: Optional[Ticket] = None
@@ -55,6 +61,7 @@ class AnalyzeRequest(BaseModel):
     linked_source_ids: list[str] = []
     chunk_chars: Optional[int] = Field(None, ge=2000, le=200000)
     dry_run: bool = False  # test mode: nothing is written to the database
+    spam: Optional[Spam] = None
 
 
 class SearchRequest(BaseModel):
