@@ -2,7 +2,7 @@
 import asyncio
 import json
 
-from ticket_agent import AgentConfig, TicketAnalysisAgent, highlights
+from ticket_agent import AgentConfig, TicketAnalysisAgent, highlights, onchain, prompts
 from ticket_agent import llm as llm_mod
 from ticket_agent.thread import normalize_comments
 
@@ -133,7 +133,9 @@ def test_spam_banner():
                                 "Review it")
 
 
-def test_spam_banner_opens_the_summary_and_replaces_the_address_request(monkeypatch):
+def test_spam_ticket_gets_the_banner_and_one_line_only(monkeypatch):
+    systems = []
+
     async def fake(self, model, system, user, schema=None):
         usage = {"input_tokens": 1, "output_tokens": 1}
         if schema and "current_issue" in json.dumps(schema):
@@ -141,9 +143,17 @@ def test_spam_banner_opens_the_summary_and_replaces_the_address_request(monkeypa
         if schema:
             return {"text": "", "data": {"status": "needs_agent_review", "draft": "x", "reason": "r",
                                          "tech_notes_used": []}, "usage": usage}
-        return {"text": "**Overview:** Offer.", "data": None, "usage": usage}
+        systems.append(system)
+        return {"text": "**Unsolicited** offer of\n  backlinks.\n\nSecond paragraph.", "data": None, "usage": usage}
     monkeypatch.setattr(llm_mod.Claude, "complete", fake)
-    agent = TicketAnalysisAgent(AgentConfig(database_url="postgresql://x:y@127.0.0.1:1/none", anthropic_api_key="k"))
+    looked_up = []
+
+    async def lookups(url, addresses, thaw_url=""):
+        looked_up.append(addresses)
+        return []
+    monkeypatch.setattr(onchain, "lookups", lookups)
+    agent = TicketAnalysisAgent(AgentConfig(database_url="postgresql://x:y@127.0.0.1:1/none", anthropic_api_key="k",
+                                            gridscan_agent_url="http://gridscan"))
     empty = {g: {"context": "", "entries": [], "candidates": 0, "ranked": []}
              for g in ("knowledge", "ticket_solutions", "urls", "documents")} | {"linked_not_sent": []}
 
@@ -156,8 +166,15 @@ def test_spam_banner_opens_the_summary_and_replaces_the_address_request(monkeypa
     from ticket_agent.api import AnalyzeRequest  # the field survives the API's request model
     request = AnalyzeRequest(instance_id="demo", dry_run=True, spam={"state": "suspected", "reason": "SEO offer"},
                              ticket={"requester_id": 1, "comments": [{"id": 1, "author_id": 1,
-                                                                      "body": "Buy backlinks"}]}).model_dump()
+                                                                      "body": f"Buy backlinks {ADDR}"}]}).model_dump()
     result = asyncio.run(agent.analyze(request))
-    assert result["summary"].startswith("**⚠⚠ SUSPECTED SPAM ⚠⚠**\n**BridgeBot's spam check flagged")
-    assert "Destination address needed" not in result["summary"] and result["destination_address"]["warning"] is None
+    banner = highlights.spam_banner(highlights.spam_flag(request))
+    assert result["summary"] == f"{banner}\n\nUnsolicited offer of"  # first line only, no formatting
+    assert systems == [prompts.SPAM_SUMMARY_SYSTEM] and looked_up == [[]]  # short prompt; no GridScan lookups
+    assert result["destination_address"]["warning"] is None and result["tech_notes"] == []
     assert result["spam"] == {"state": "suspected", "reason": "SEO offer"}
+
+
+def test_one_line():
+    assert highlights.one_line("\n\n**SEO** offer with a `link`.\nMore.") == "SEO offer with a link."
+    assert highlights.one_line("x" * 400).endswith("…") and len(highlights.one_line("x" * 400)) == 300
