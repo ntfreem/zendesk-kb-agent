@@ -441,6 +441,16 @@ class KnowledgeBase:
                 "WHERE s.instance_id = $1 AND s.id = ANY($2::text[])", instance_id, source_ids)
         return {r["id"]: dict(r) for r in rows}
 
+    async def source_texts(self, instance_id: str, source_ids: list[str]) -> dict[str, dict]:
+        """Full title and content of the given sources (e.g. the Tech Notes shown in the summary)."""
+        if not source_ids:
+            return {}
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, title, content FROM knowledge_sources_index "
+                "WHERE instance_id = $1 AND id = ANY($2::text[]) AND is_active", instance_id, source_ids)
+        return {r["id"]: dict(r) for r in rows}
+
     async def draft_evidence(self, query: str, instance_id: str, linked_ids: list[str],
                              ticket_id=None) -> dict:
         """All four group searches in priority order, plus linked entries that weren't sent.
