@@ -178,3 +178,33 @@ def test_spam_ticket_gets_the_banner_and_one_line_only(monkeypatch):
 def test_one_line():
     assert highlights.one_line("\n\n**SEO** offer with a `link`.\nMore.") == "SEO offer with a link."
     assert highlights.one_line("x" * 400).endswith("…") and len(highlights.one_line("x" * 400)) == 300
+
+
+def test_comment_refs_become_readable_labels():
+    ticket = {"requester_id": 7, "comments": [
+        {"id": 111, "author_id": 7, "public": True, "body": "Help", "created_at": "2026-12-04T09:06:00Z"},
+        {"id": 222, "author_id": 9, "public": True, "body": "Looking", "created_at": "2026-12-05T10:00:00Z"},
+        {"id": 333, "author_id": 9, "public": False, "body": "Note", "created_at": "2026-12-06T11:00:00Z"}]}
+    comments = normalize_comments(ticket)
+    text = ("Customer sent an address [c111]. Agent replied (c222). Checked [c222, c333] and [c111; c111]. "
+            "See c333. Unknown [c999] stays; customer wording stays.")
+    assert highlights.readable_refs(text, comments) == (
+        "Customer sent an address [#1, customer, 4 Dec]. Agent replied [#2, agent, 5 Dec]. "
+        "Checked [#2, agent, 5 Dec; #3, internal note, 6 Dec] and [#1, customer, 4 Dec]. "
+        "See [#3, internal note, 6 Dec]. Unknown [c999] stays; customer wording stays.")
+
+
+def test_comment_ref_without_timestamp_has_no_date():
+    comments = normalize_comments({"requester_id": 7, "comments": [{"id": 5, "author_id": 7, "body": "x"}]})
+    assert highlights.readable_refs("[c5]", comments) == "[#1, customer]"
+
+
+def test_adjacent_refs_merge_and_chat_transcripts_are_labelled():
+    ticket = {"requester_id": 7, "comments": [
+        {"id": 1, "author_id": 7, "public": True, "body": "Hi", "created_at": "2026-12-02T08:00:00Z"},
+        {"id": 2, "author_id": -1, "public": True, "body": "(10:00:01) Anis: my address",
+         "created_at": "2026-12-02T10:00:00Z"}]}
+    comments = normalize_comments(ticket)
+    assert highlights.readable_refs("Sent [c1][c2] and (c2) [c1]", comments) == (
+        "Sent [#1, customer, 2 Dec; #2, chat transcript, 2 Dec] and "
+        "[#2, chat transcript, 2 Dec; #1, customer, 2 Dec]")

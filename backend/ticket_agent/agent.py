@@ -226,6 +226,7 @@ class TicketAnalysisAgent:
                 solution, draft_prompt = await self.suggest(llm, model, ticket, understanding, evidence, request,
                                                             comments, chain)
                 summary, summary_debug = await summary_task
+                summary = highlights.readable_refs(summary, all_comments)  # [c123] -> [#3, customer, 4 Dec]
                 # Added in code: the destination-address warning on top, the Tech Notes in full below.
                 destination = highlights.destination_address(understanding, all_comments)
                 if spam:  # flagged as spam: the banner and a one-line description, nothing else

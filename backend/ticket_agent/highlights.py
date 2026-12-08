@@ -9,8 +9,10 @@
   gave no valid Cardano mainnet address, a highlighted line at the top asks the support agent to request it.
 """
 import re
+from datetime import datetime
 
 from .addresses import defuse_markers, short
+from .thread import SYSTEM_AUTHOR
 
 TECH_NOTE = "tech_note"
 
@@ -108,3 +110,40 @@ def destination_address(understanding: dict, comments: list[dict]) -> dict:
             warning = (f"**⚠ Destination address needed:** the customer hasn't given a Cardano destination address "
                        f"in this ticket. {ask}")
     return {"needed": needed, "valid": valid, "failed": [c["address"] for c in failed], "warning": warning}
+
+
+_REF_GROUP = re.compile(r"[\[(]\s*(c[\w-]+(?:\s*(?:,|;|and)\s*c[\w-]+)*)\s*[\])]")
+_REF = re.compile(r"\bc[\w-]+\b")
+_ADJACENT = re.compile(r"(c[\w-]+)\s*[\])]\s*[\[(]\s*(?=c[\w-]+\s*(?:[,;\])]|and))")
+
+
+def _ref_label(c: dict) -> str:
+    """"#3, customer, 4 Dec": the comment's place in the thread (as Zendesk lists it), who wrote it and when."""
+    role = str(c.get("role") or "")
+    if str(c.get("author_id")) == SYSTEM_AUTHOR and role != "Customer":
+        who = "chat transcript"  # posted by Zendesk's system user; it holds the customer's chat
+    else:
+        who = "internal note" if "internal note" in role else role.lower() or "comment"
+    label = f"#{c['n']}, {who}"
+    try:
+        when = datetime.fromisoformat(str(c.get("created_at") or "").replace("Z", "+00:00"))
+        label += f", {when.day} {when:%b}"
+    except ValueError:
+        pass
+    return label
+
+
+def readable_refs(text: str, comments: list[dict]) -> str:
+    """Replace the model's comment refs ([c123], (c123), [c1, c2], bare c123) with readable labels.
+    Refs that aren't comments of this ticket are left as they are."""
+    labels = {c["ref"]: _ref_label(c) for c in comments}
+
+    def group(m: re.Match) -> str:
+        refs = _REF.findall(m.group(1))
+        if not all(r in labels for r in refs):
+            return m.group(0)
+        return "[" + "; ".join(labels[r] for r in dict.fromkeys(refs)) + "]"
+
+    text = _ADJACENT.sub(r"\1, ", text or "")  # [c1][c2] -> [c1, c2]
+    text = _REF_GROUP.sub(group, text)
+    return _REF.sub(lambda m: f"[{labels[m.group(0)]}]" if m.group(0) in labels else m.group(0), text)
