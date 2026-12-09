@@ -46,7 +46,6 @@ On a machine that already runs BridgeBot, `scripts/connect_bridgebot.py` does th
 | `TRUSTED_PROXY_HOPS` | no | The number of reverse proxies in front of the agent, such as `1` behind nginx. The failed-key lockout uses it to find the real client address. The default is `0`. |
 | `GRIDSCAN_AGENT_URL` | no | The address of the GridScan agent, such as `http://127.0.0.1:8099`, for NIGHT-receipt lookups on customers' Cardano addresses. Leave it empty to turn the lookups off. |
 | `MIDNIGHT_THAW_URL` | no | The Midnight redemption API's thaw-schedule URL, with `{address}` in it. The default is `https://mainnet.prod.gd.midnighttge.io/thaws/{address}/schedule`. Set it empty to stop fetching redemption schedules. |
-| `OPERATOR_URL` | no | This agent's operator page, e.g. `http://localhost:3001`. When set, every saved run's summary ends with "Replay this analysis: <OPERATOR_URL>/?run=<run id>", which opens the run's ticket and result on the operator page; press Run there to analyse it again. Not added to dry runs. A localhost URL only works on the machine running the frontend. |
 | `FASTEMBED_CACHE` | no | Where the embedding model is stored. |
 
 ### Database permissions

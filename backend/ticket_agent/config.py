@@ -26,8 +26,6 @@ class AgentConfig:
     gridscan_agent_url: str = ""
     # Midnight redemption (thaw) schedule, fetched for addresses that received NIGHT; empty = off.
     midnight_thaw_url: str = "https://mainnet.prod.gd.midnighttge.io/thaws/{address}/schedule"
-    # This agent's operator page (frontend); when set, saved runs end their summary with a replay link.
-    operator_url: str = ""
 
     @classmethod
     def from_env(cls) -> "AgentConfig":
@@ -40,5 +38,4 @@ class AgentConfig:
             cors_origins=os.environ.get("CORS_ORIGINS", ""),
             gridscan_agent_url=(os.environ.get("GRIDSCAN_AGENT_URL") or "").strip().rstrip("/"),
             midnight_thaw_url=os.environ.get("MIDNIGHT_THAW_URL", cls.midnight_thaw_url).strip(),
-            operator_url=(os.environ.get("OPERATOR_URL") or "").strip().rstrip("/"),
         )
