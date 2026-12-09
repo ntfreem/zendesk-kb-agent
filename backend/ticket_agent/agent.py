@@ -260,6 +260,8 @@ class TicketAnalysisAgent:
                     await asyncio.gather(summary_task, return_exceptions=True)
                 await llm.close()
             dry_run = bool(request.get("dry_run"))
+            if link := highlights.replay_link(self.config.operator_url, run_id, dry_run):  # last line
+                summary = f"{summary.rstrip()}\n\n{link}"
             usage = [p["usage"] for p in passes] + [summary_debug["usage"]] + \
                     ([draft_prompt["usage"]] if draft_prompt.get("usage") else [])
             result = {
