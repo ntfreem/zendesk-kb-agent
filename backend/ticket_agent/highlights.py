@@ -151,11 +151,3 @@ def readable_refs(text: str, comments: list[dict]) -> str:
     text = _ADJACENT.sub(r"\1, ", text or "")  # [c1][c2] -> [c1, c2]
     text = _REF_GROUP.sub(group, text)
     return _REF.sub(lambda m: f"[{labels[m.group(0)]}]" if m.group(0) in labels else m.group(0), text)
-
-
-def replay_link(operator_url: str, run_id: str, dry_run: bool) -> str | None:
-    """The summary's last line: opens this saved run on the operator page, which can run it again.
-    None for dry runs (not saved, so the link would lead nowhere) or when OPERATOR_URL isn't set."""
-    if dry_run or not operator_url:
-        return None
-    return f"Replay this analysis: {operator_url}/?run={run_id}"

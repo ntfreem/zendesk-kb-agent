@@ -93,7 +93,7 @@ UNDERSTANDING = {"customer_requests": [], "resolved_issues": [],
                  "conflicts": [], "kb_search_query": "redemption failed", "needs_destination_address": True}
 
 
-def _run(monkeypatch, draft, operator_url="", dry_run=True):
+def _run(monkeypatch, draft):
     async def fake(self, model, system, user, schema=None):
         usage = {"input_tokens": 1, "output_tokens": 1}
         if schema and "current_issue" in json.dumps(schema):
@@ -102,8 +102,7 @@ def _run(monkeypatch, draft, operator_url="", dry_run=True):
             return {"text": "", "data": draft, "usage": usage}
         return {"text": "**Overview:** Redemption failed.", "data": None, "usage": usage}
     monkeypatch.setattr(llm_mod.Claude, "complete", fake)
-    agent = TicketAnalysisAgent(AgentConfig(database_url="postgresql://x:y@127.0.0.1:1/none", anthropic_api_key="k",
-                                            operator_url=operator_url))
+    agent = TicketAnalysisAgent(AgentConfig(database_url="postgresql://x:y@127.0.0.1:1/none", anthropic_api_key="k"))
     evidence = {g: {"context": "kb", "entries": [], "candidates": 0, "ranked": []}
                 for g in ("knowledge", "ticket_solutions", "urls", "documents")} | {"linked_not_sent": []}
     evidence["knowledge"]["entries"] = SENT
@@ -117,7 +116,7 @@ def _run(monkeypatch, draft, operator_url="", dry_run=True):
     async def source_texts(instance_id, ids):
         return {i: TEXTS[i] for i in ids}
     agent.kb.draft_evidence, agent.warnings, agent.kb.source_texts = draft_evidence, warnings, source_texts
-    return asyncio.run(agent.analyze({"instance_id": "demo", "dry_run": dry_run, "ticket": {
+    return asyncio.run(agent.analyze({"instance_id": "demo", "dry_run": True, "ticket": {
         "requester_id": 1, "comments": [{"id": 1, "author_id": 1, "body": "My redemption failed."}]}}))
 
 
@@ -232,17 +231,3 @@ def test_adjacent_refs_merge_and_chat_transcripts_are_labelled():
     assert highlights.readable_refs("Sent [c1][c2] and (c2) [c1]", comments) == (
         "Sent [#1, customer, 2 Dec; #2, chat transcript, 2 Dec] and "
         "[#2, chat transcript, 2 Dec; #1, customer, 2 Dec]")
-
-
-def test_replay_link_only_for_saved_runs_with_an_operator_url():
-    assert highlights.replay_link("http://localhost:3001", "abc", dry_run=False) == \
-        "Replay this analysis: http://localhost:3001/?run=abc"
-    assert highlights.replay_link("http://localhost:3001", "abc", dry_run=True) is None
-    assert highlights.replay_link("", "abc", dry_run=False) is None
-
-
-def test_saved_run_summary_ends_with_the_replay_link(monkeypatch):
-    monkeypatch.setattr(TicketAnalysisAgent, "_log", lambda *a, **k: asyncio.sleep(0))
-    result = _run(monkeypatch, {"status": "needs_agent_review", "draft": "x", "reason": "r", "tech_notes_used": []},
-                  operator_url="http://localhost:3001", dry_run=False)
-    assert result["summary"].endswith(f"\n\nReplay this analysis: http://localhost:3001/?run={result['run_id']}")
