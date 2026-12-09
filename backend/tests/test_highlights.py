@@ -28,13 +28,30 @@ def test_tech_notes_the_solution_used_are_picked_by_title():
         "If the address is lost, support can't recover it.")
 
 
-def test_needs_review_shows_the_best_ranked_tech_note_as_possibly_relevant():
-    picked = highlights.pick_tech_notes({"status": "needs_agent_review"}, SENT)
-    assert picked == [{"source_id": "tn1", "title": SENT[1]["title"], "why": "best_match"}]
+def test_needs_review_shows_no_tech_note_just_because_it_ranked_first():
+    assert highlights.pick_tech_notes({"status": "needs_agent_review"}, SENT) == []
+    assert highlights.pick_tech_notes({"status": "needs_agent_review", "tech_notes_matching": []}, SENT) == []
+
+
+def test_needs_review_shows_only_tech_notes_the_model_says_match():
+    picked = highlights.pick_tech_notes({"status": "needs_agent_review",
+                                         "tech_notes_matching": [f"Tech Note: {SENT[2]['title']}", "Not sent"]}, SENT)
+    assert picked == [{"source_id": "tn2", "title": SENT[2]["title"], "why": "matching"}]
     assert highlights.tech_note_section(picked, TEXTS).startswith(
-        "**Tech Note possibly relevant (the best-matching Tech Note; no solution was suggested): NIGHT redemption")
-    assert highlights.pick_tech_notes({"status": "needs_agent_review"}, SENT[:1]) == []
+        "**Tech Note that matches this ticket's issue (no full solution was suggested): Lost destination")
     assert highlights.tech_note_section(picked, {}) == ""  # text not found (e.g. deactivated): nothing shown
+
+
+def test_a_part_label_names_its_tech_note():
+    picked = highlights.pick_tech_notes({"status": "needs_agent_review",
+                                         "tech_notes_matching": [f"{SENT[2]['title']} — part 1 of 2"]}, SENT)
+    assert [p["source_id"] for p in picked] == ["tn2"]
+
+
+def test_a_supported_solution_shows_only_the_tech_notes_it_used():
+    picked = highlights.pick_tech_notes({"status": "supported", "tech_notes_used": [],
+                                         "tech_notes_matching": [SENT[2]["title"]]}, SENT)
+    assert picked == []
 
 
 def _comments(*bodies, chat=None):
@@ -115,10 +132,16 @@ def test_summary_gets_the_warning_on_top_and_the_tech_note_in_full(monkeypatch):
     assert result["destination_address"]["needed"] and result["destination_address"]["valid"] == []
 
 
-def test_needs_review_run_shows_a_possibly_relevant_tech_note(monkeypatch):
-    result = _run(monkeypatch, {"status": "needs_agent_review", "draft": "x", "reason": "r", "tech_notes_used": []})
-    assert "**Tech Note possibly relevant (the best-matching Tech Note; no solution was suggested): NIGHT" \
-        in result["summary"]
+def test_needs_review_run_shows_no_unmatched_tech_note(monkeypatch):
+    result = _run(monkeypatch, {"status": "needs_agent_review", "draft": "x", "reason": "r", "tech_notes_used": [],
+                                "tech_notes_matching": []})
+    assert "Tech Note" not in result["summary"] and result["tech_notes"] == []
+
+
+def test_needs_review_run_shows_a_matching_tech_note(monkeypatch):
+    result = _run(monkeypatch, {"status": "needs_agent_review", "draft": "x", "reason": "r", "tech_notes_used": [],
+                                "tech_notes_matching": [SENT[1]["title"]]})
+    assert "**Tech Note that matches this ticket's issue (no full solution was suggested): NIGHT" in result["summary"]
 
 
 def test_spam_banner():

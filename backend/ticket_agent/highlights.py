@@ -1,8 +1,9 @@
 """Two things added to the summary in code, so models can't reword or drop them:
 
 - Tech Notes: the full text of each Tech Note the suggested solution relied on (as it named them, checked against
-  the Tech Notes it was actually sent). When the solution is "Needs agent review", the best-ranked Tech Note that was
-  sent is shown instead, labelled as only possibly relevant.
+  the Tech Notes it was actually sent). When the solution is "Needs agent review", only the Tech Notes the draft
+  model is highly confident match the ticket's issue (tech_notes_matching) are shown; usually none. A Tech Note is
+  never shown just because it ranked well in search.
 - Spam: when BridgeBot says the ticket is suspected spam (its AI check) or was marked as spam by an operator,
   a double-highlighted banner opens the summary, so the agent updates the ticket instead of answering it.
 - Destination address: on claim/redemption/NIGHT tickets (as the understanding pass flags them), when the customer
@@ -17,8 +18,12 @@ from .thread import SYSTEM_AUTHOR
 TECH_NOTE = "tech_note"
 
 
+_PART_SUFFIX = re.compile(r"\s+[—-]+\s+part \d+ of \d+$")
+
+
 def _key(title: str) -> str:
     title = " ".join(str(title or "").split()).strip(" .\"'`[]").lower()
+    title = _PART_SUFFIX.sub("", title)  # the evidence label "Title — part 1 of 2" names the same Tech Note
     return title[len("tech note:"):].strip() if title.startswith("tech note:") else title
 
 
@@ -26,14 +31,13 @@ def pick_tech_notes(solution: dict, sent: list[dict]) -> list[dict]:
     """[{source_id, title, why}] from the Tech Notes in the knowledge evidence (in rank order)."""
     notes = [e for e in sent if e.get("kind") == TECH_NOTE]
     by_title = {_key(e.get("title")): e for e in reversed(notes)}  # first-ranked wins on equal titles
-    if solution.get("status") == "supported":
-        used, out = [_key(t) for t in solution.get("tech_notes_used") or []], []
-        for key in used:
-            if key in by_title and all(o["source_id"] != by_title[key]["source_id"] for o in out):
-                out.append({"source_id": by_title[key]["source_id"], "title": by_title[key].get("title"),
-                            "why": "used"})
-        return out
-    return [{"source_id": notes[0]["source_id"], "title": notes[0].get("title"), "why": "best_match"}] if notes else []
+    supported = solution.get("status") == "supported"
+    named, why = (("tech_notes_used", "used") if supported else ("tech_notes_matching", "matching"))
+    out = []
+    for key in (_key(t) for t in solution.get(named) or []):
+        if key in by_title and all(o["source_id"] != by_title[key]["source_id"] for o in out):
+            out.append({"source_id": by_title[key]["source_id"], "title": by_title[key].get("title"), "why": why})
+    return out
 
 
 def tech_note_section(picked: list[dict], texts: dict[str, dict]) -> str:
@@ -43,7 +47,7 @@ def tech_note_section(picked: list[dict], texts: dict[str, dict]) -> str:
         if not source or not (source.get("content") or "").strip():
             continue
         head = ("Tech Note used by the suggested solution" if p["why"] == "used" else
-                "Tech Note possibly relevant (the best-matching Tech Note; no solution was suggested)")
+                "Tech Note that matches this ticket's issue (no full solution was suggested)")
         blocks.append(f"**{head}: {source.get('title') or p['title']}**\n{source['content'].strip()}")
     return "\n\n".join(blocks)
 
