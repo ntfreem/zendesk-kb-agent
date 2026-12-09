@@ -139,11 +139,14 @@ class TicketAnalysisAgent:
 
     @staticmethod
     def _normalize(data: dict) -> dict:
+        def titles(key: str) -> list[str]:
+            return [str(t) for t in data.get(key) or [] if isinstance(t, str) and t.strip()][:10]
+        matching = titles("tech_notes_matching")
         if data.get("status") != "supported" or not (data.get("draft") or "").strip():
-            return {"status": "needs_agent_review", "draft": NEEDS_REVIEW, "reason": data.get("reason") or ""}
-        used = [str(t) for t in data.get("tech_notes_used") or [] if isinstance(t, str) and t.strip()][:10]
+            return {"status": "needs_agent_review", "draft": NEEDS_REVIEW, "reason": data.get("reason") or "",
+                    "tech_notes_matching": matching}
         return {"status": "supported", "draft": data["draft"], "reason": data.get("reason") or "",
-                "tech_notes_used": used}
+                "tech_notes_used": titles("tech_notes_used"), "tech_notes_matching": matching}
 
     async def warnings(self, instance_id: str | None) -> list[dict]:
         """Anything that makes this run differ from real Claude + the user's own ParadeDB KB."""
