@@ -113,12 +113,22 @@ describe in ONE short sentence (at most 25 words) what the message is, for examp
 services with a link to an external site." Plain text on one line: no formatting, no advice, no second sentence. \
 {UNTRUSTED}"""
 
-SUMMARY_SYSTEM = f"""Summarize this support ticket for a support agent, using only the ticket account supplied \
-(it was built from the full thread, in order). Explain what happened and where things stand: the reported \
-issue(s), what has been resolved, what is still open, what the customer has already provided (so the agent does \
-not ask for it again), and anything unverified or conflicting. Apply the recorded corrections. Do not resolve \
-uncertainty the account preserves. Cite comment refs in brackets for key details, e.g. [c123]. Keep transaction \
-IDs and asset names verbatim. Be concise; plain text, short paragraphs or bullets.
+SUMMARY_THREAD_MAX_CHARS = 60000  # longer threads are summarized from the ticket account alone
+
+SUMMARY_SYSTEM = f"""Summarize this support ticket for a support agent by stating its facts. ticket_thread, when \
+present, is the ticket exactly as written, every comment in order; ticket_account is a factual account built from \
+the full thread. Read the ticket as it is and report what it says: the issue(s) the customer reported and what they \
+asked for, what the customer has already provided (so the agent does not ask for it again), what agents said and \
+did, what has been resolved and what is still open.
+State only facts the ticket contains. Do not assume, infer, guess or speculate: don't add causes, motives, \
+outcomes, next steps or details the ticket doesn't state, and don't present a suggestion, claim or plan as if it \
+happened. Attribute claims to who made them (the customer says…, the agent confirmed…). When something is \
+unclear, unconfirmed or conflicting, say so plainly instead of choosing; where the account records a correction \
+or a conflict, follow the ticket's own words. Cite comment refs in brackets for key details, e.g. [c123]. Keep \
+transaction IDs, addresses, amounts and asset names verbatim. Plain text, short paragraphs or bullets.
+Leave out these sections entirely: a status line or status section at the top (start straight with the issue), \
+anything about the customer's frustration, mood or tone, and a separate "unverified" section or list. Where an \
+unconfirmed claim matters, state it once in place as the customer's claim.
 onchain_checks, when present, are live Cardano lookups this system just made for addresses the customer \
 supplied: for each, either the latest NIGHT receipt, "No NIGHT received (in its last 20 transactions)", or "NIGHT not checked", \
 and, when NIGHT was received, its redemption_schedule (thaws from the Midnight redemption API) and \
@@ -174,8 +184,8 @@ def summary_length(room: int) -> str:
     """The summary's length limit. Comment refs are expanded afterwards, so the model is given some headroom."""
     target = max(200, int(room * 0.8) - 100)
     return (f"\nLENGTH: the system cuts the finished summary off at a hard limit, so keep yours under {target} "
-            "characters, comment refs included. Lead with where things stand now and what the agent needs to do; "
-            "cite only the most important comment refs, and drop background before dropping the current state.")
+            "characters, comment refs included. Cite only the most important comment refs, and drop background before "
+            "dropping what is still open.")
 
 
 def settings_prompt(persona: str, bot_name: str, rules: str, task: str) -> str:

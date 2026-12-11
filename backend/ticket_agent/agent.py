@@ -70,9 +70,14 @@ class TicketAnalysisAgent:
         query = (understanding.get("kb_search_query") or "").strip() or understanding["current_issue"]["text"]
         return " ".join(query.split()[:80])
 
-    async def summarize(self, llm, model, ticket, understanding, request, chain_task=None) -> tuple[str, dict]:
+    async def summarize(self, llm, model, ticket, understanding, request, chain_task=None,
+                        thread: str = "") -> tuple[str, dict]:
+        # No separate unverified list: the summary has no "Unverified" section; claims are attributed in place.
         summary_input = {"subject": ticket.get("subject"), "status": ticket.get("status"),
-                         "ticket_account": understanding}
+                         "ticket_account": {k: v for k, v in understanding.items() if k != "unverified"}}
+        # The ticket as written, so the summary states its facts first-hand; very long threads rely on the account.
+        if thread and len(thread) <= prompts.SUMMARY_THREAD_MAX_CHARS:
+            summary_input["ticket_thread"] = thread
         # The summary waits for the live chain lookups so it doesn't call checked facts unchecked.
         chain = await chain_task if chain_task is not None else []
         if chain:
@@ -80,8 +85,7 @@ class TicketAnalysisAgent:
         if highlights.spam_flag(request):  # flagged as spam: a one-line description only
             system = prompts.SPAM_SUMMARY_SYSTEM
         else:
-            room = highlights.SUMMARY_MAX_CHARS - (len(onchain.section(chain)) + 2 if chain else 0)
-            system = prompts.SUMMARY_SYSTEM + prompts.summary_length(room) + prompts.settings_prompt(
+            system = prompts.SUMMARY_SYSTEM + prompts.summary_length(highlights.SUMMARY_MAX_CHARS) + prompts.settings_prompt(
                 request.get("persona"), request.get("bot_name"), request.get("summary_instructions"), "summary")
         user = json.dumps(summary_input, indent=1)
         out = await llm.complete(model, system, user)
@@ -220,7 +224,7 @@ class TicketAnalysisAgent:
                 t1 = time.monotonic()
                 query = self.kb_query(understanding)
                 summary_task = asyncio.create_task(self.summarize(llm, model, ticket, understanding, request,
-                                                                  chain_task))
+                                                                  chain_task, full))
                 evidence = await self.kb.draft_evidence(query, instance_id, request.get("linked_source_ids") or [],
                                                         ticket.get("id")) \
                     if query else {g: {"context": "", "entries": [], "candidates": 0, "ranked": []}
@@ -243,12 +247,12 @@ class TicketAnalysisAgent:
                 except Exception as e:
                     logger.error(f"Tech Note text lookup failed: {e}")
                     note_texts = {}
-                # Capped as a whole: the banner (first), the address warning and GridScan's checks (last) are
-                # kept in full; the written summary is trimmed next and the Tech Notes first.
+                # The written summary and Tech Notes are capped (the notes trimmed first); the banner (first),
+                # the address warning and GridScan's checks (last) are added in full.
                 summary = highlights.cap_summary(
                     summary, highlights.tech_note_section(tech_notes, note_texts),
                     top=(highlights.spam_banner(spam), destination["warning"]),
-                    bottom=(onchain.section(chain),) if chain else ())
+                    bottom=(onchain.summary_section(chain),) if chain else ())
                 if chain:  # the same fixed line(s), added in code, in the draft too
                     solution["draft"] = f"{solution['draft'].rstrip()}\n\n{onchain.section(chain)}"
             finally:

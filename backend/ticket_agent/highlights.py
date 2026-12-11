@@ -9,8 +9,8 @@
 - Destination address: on claim/redemption/NIGHT tickets (as the understanding pass flags them), when the customer
   gave no valid Cardano mainnet address, a highlighted line at the top asks the support agent to request it.
 
-The whole summary is capped at SUMMARY_MAX_CHARS (cap_summary). GridScan's on-chain checks, the spam banner and the
-address warning are always kept in full; the written summary is trimmed next, and the Tech Notes go first.
+The written summary and the Tech Notes are capped together at SUMMARY_MAX_CHARS (cap_summary); the Tech Notes are
+trimmed first. GridScan's on-chain checks, the spam banner and the address warning are added in full, outside the cap.
 """
 import re
 from datetime import datetime
@@ -77,7 +77,7 @@ def spam_banner(flag: dict | None) -> str | None:
             f"if it is spam, don't answer it.**")
 
 
-SUMMARY_MAX_CHARS = 1500
+SUMMARY_MAX_CHARS = 3000  # the written summary and Tech Notes; the protected parts are extra
 _MIN_PIECE = 60  # a trimmed piece shorter than this is left out rather than shown as a stub
 
 
@@ -96,13 +96,12 @@ def shorten(text: str, limit: int) -> str:
 
 def cap_summary(body: str, notes: str = "", top: tuple = (), bottom: tuple = (),
                 limit: int = SUMMARY_MAX_CHARS) -> str:
-    """The summary in at most limit characters. top (spam banner, address warning) and bottom (GridScan's
-    on-chain checks) are always kept in full; the written summary is trimmed next, the Tech Notes first."""
+    """The written summary and Tech Notes in at most limit characters, the Tech Notes trimmed first. top (spam
+    banner, address warning) and bottom (GridScan's on-chain checks) are added in full and don't count."""
     top = [p.strip() for p in top if p and p.strip()]
     bottom = [p.strip() for p in bottom if p and p.strip()]
-    room = limit - sum(len(p) + 2 for p in top + bottom)  # each kept part is joined with a blank line
-    body = shorten(body, room)
-    notes = shorten(notes, room - len(body) - 2 if body else room)
+    body = shorten(body, limit)
+    notes = shorten(notes, limit - len(body) - 2 if body else limit)
     return "\n\n".join(top + [p for p in (body, notes) if p] + bottom)
 
 

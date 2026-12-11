@@ -436,6 +436,94 @@ def section(results: list[dict]) -> str:
                                    f"{night_line(r)}.", *thaw_lines(r), *source_lines(r)]) for r in results)
 
 
+_TX_UTXOS_CALL = re.compile(r"^GET /api/txs/([0-9a-f]{64})/utxos$")
+_TX_LIST_CALL = re.compile(r"^GET /api/addresses/[^/]+/transactions$")
+
+
+def txs_read(result: dict) -> tuple[int | None, bool]:
+    """(transactions GridScan read for the NIGHT check, whether that read was complete) from its API calls:
+    complete means the transaction list and every transaction's details were fetched successfully."""
+    calls = result.get("api_calls") or []
+    listed = [c for c in calls if _TX_LIST_CALL.match(str(c.get("endpoint") or ""))]
+    if not listed:
+        return None, False
+    utxos = [c for c in calls if _TX_UTXOS_CALL.match(str(c.get("endpoint") or ""))]
+    read = {_TX_UTXOS_CALL.match(c["endpoint"]).group(1) for c in utxos if c.get("success")}
+    complete = all(c.get("success") for c in listed + utxos)
+    return len(read), complete
+
+
+def _units(amount: str) -> int:
+    """"2,858.868785 NIGHT" back to raw units."""
+    whole, _, frac = amount.split()[0].replace(",", "").partition(".")
+    return int(whole) * 10**6 + int((frac + "000000")[:6])
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def schedule_description(result: dict, today: str) -> str:
+    """The redemption schedule in a sentence: thaws by status with totals, and the next one due."""
+    schedule = result.get("thaw_schedule")
+    if not schedule or not schedule["ok"]:
+        return ""
+    if schedule.get("none_found") or not schedule["thaws"]:
+        return " The Midnight redemption API has no thaws registered for this address."
+    thaws = schedule["thaws"]
+    by_status: dict[str, list[dict]] = {}
+    for t in thaws:
+        by_status.setdefault(t["status"], []).append(t)
+    parts = [f"{len(ts)} {status} ({night_amount(sum(_units(t['amount']) for t in ts))})"
+             for status, ts in by_status.items()]
+    text = (f" The Midnight redemption API lists {_plural(len(thaws), 'thaw')} for this address, "
+            f"{night_amount(sum(_units(t['amount']) for t in thaws))} in all: {', '.join(parts)}.")
+    upcoming = [t for t in thaws if t["date"] > today]
+    if upcoming:
+        text += f" The next thaw date is {upcoming[0]['date']} ({upcoming[0]['amount']}, {upcoming[0]['status']})."
+    return text
+
+
+def finding_lines(result: dict, today: str | None = None) -> list[str]:
+    """What the address's check shows, in plain words, worked out in code from the same data as the lines above."""
+    today = today or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    night = result.get("night")
+    if not result["ok"] or not night:
+        return ["What this shows: nothing yet. The NIGHT check didn't complete, so this address's NIGHT receipts "
+                "and redemption schedule are unknown. Look it up in GridScan or run the analysis again."]
+    read, complete = txs_read(result)
+    if not night["received"]:
+        if read == 0 and complete:
+            text = ("What this shows: GridScan found no transactions for this address, so it has never received "
+                    "anything on chain, NIGHT included.")
+        elif read is not None and complete and read < TX_WINDOW:
+            text = (f"What this shows: this address has only {_plural(read, 'transaction')} in total and GridScan "
+                    "read all of them. None sent NIGHT to it, so it has never received NIGHT.")
+        else:
+            text = (f"What this shows: GridScan read this address's {TX_WINDOW} most recent transactions and none "
+                    "sent NIGHT to it. Older transactions weren't read, so NIGHT received before them isn't ruled out.")
+        return [text + " The redemption schedule is only looked up for addresses that received NIGHT, so it "
+                       "wasn't checked."]
+    window = (f"all {_plural(read, 'transaction')} this address has" if read is not None and complete
+              and read < TX_WINDOW else f"this address's {TX_WINDOW} most recent transactions")
+    count = night.get("receipts") or 1
+    if count == 1:
+        text = (f"What this shows: GridScan read {window} and found one NIGHT receipt: {night['amount']} on "
+                f"{night['date']}.")
+    else:
+        text = (f"What this shows: GridScan read {window} and found {count} transactions in which it received "
+                f"NIGHT. The latest, {night['amount']} on {night['date']}, is the one shown above; the other "
+                f"{_plural(count - 1, 'receipt')} aren't listed here.")
+    return [text + schedule_description(result, today)]
+
+
+def summary_section(results: list[dict], today: str | None = None) -> str:
+    """section() with a plain-words description of each address's findings: appended to the summary only."""
+    return "\n\n".join("\n".join([f"On-chain check (GridScan agent, live at {r['checked_at']}) for {r['address']}: "
+                                   f"{night_line(r)}.", *thaw_lines(r), *source_lines(r), *finding_lines(r, today)])
+                       for r in results)
+
+
 def draft_context(results: list[dict]) -> list[dict]:
     return [{"address": r["address"], "checked_at": r["checked_at"], "night": night_line(r),
              **({"redemption_schedule": thaw_lines(r)} if r.get("thaw_schedule") else {}),
