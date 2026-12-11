@@ -182,8 +182,9 @@ def test_report_is_appended_to_summary_and_given_to_the_draft(monkeypatch):
 
     assert asked == [("http://gridscan", ADDR)]
     section = f"On-chain check (GridScan agent, live at 2026-12-02 09:00 UTC) for {ADDR}: {LINE}."
-    assert result["summary"] == f"Model summary.\n\n{section}"
-    assert result["solution"]["draft"] == f"Chain shows NIGHT received.\n\n{section}"  # same line in the solution
+    # The summary adds a plain-words description; the solution keeps the fixed lines only.
+    assert result["summary"] == f"Model summary.\n\n{section}\n" + onchain.finding_lines(result["onchain"][0])[0]
+    assert result["solution"]["draft"] == f"Chain shows NIGHT received.\n\n{section}"
     assert draft_users[0]["onchain_checks"] == [{"address": ADDR, "checked_at": "2026-12-02 09:00 UTC",
                                                  "night": LINE}]
     assert summary_users[0]["onchain_checks"] == draft_users[0]["onchain_checks"]  # summary sees it too
@@ -350,3 +351,53 @@ def test_receipt_source_edge_cases():
         "transaction)."]
     none, _ = _lookup_with_thaws("NIGHT receipts: none")
     assert "receipt_source" not in none and onchain.source_lines(none) == []
+
+
+# The summary describes each address's findings in plain words, worked out in code.
+def _calls(n, ok=True, listed=True):
+    calls = [{"endpoint": f"GET /api/addresses/{ADDR}/transactions", "success": True}] if listed else []
+    return calls + [{"endpoint": f"GET /api/txs/{i:064x}/utxos", "success": ok} for i in range(n)]
+
+
+def _result(night, calls, **extra):
+    return {"address": ADDR, "ok": True, "error": None, "checked_at": "2026-12-11 09:00 UTC",
+            "night": night, "api_calls": calls, **extra}
+
+
+def test_findings_for_no_night_say_how_much_was_read():
+    none = {"received": False}
+    assert "has only 4 transactions in total and GridScan read all of them" in \
+        onchain.finding_lines(_result(none, _calls(4)))[0]
+    assert "never received anything on chain" in onchain.finding_lines(_result(none, _calls(0)))[0]
+    window = onchain.finding_lines(_result(none, _calls(20)))[0]
+    assert "20 most recent transactions" in window and "isn't ruled out" in window
+    # A failed call or no call list: no claim that the whole history was read.
+    assert "isn't ruled out" in onchain.finding_lines(_result(none, _calls(4, ok=False)))[0]
+    assert "isn't ruled out" in onchain.finding_lines(_result(none, []))[0]
+    assert "wasn't checked" in window  # the schedule is only looked up after a receipt
+
+
+def test_findings_for_night_received_count_receipts_and_describe_the_schedule():
+    night = {"received": True, "date": "2026-08-24 18:57 UTC", "amount": "46,832.755610 NIGHT", "tx": TX,
+             "receipts": 3}
+    thaws = [{"date": "2026-02-19", "amount": "2,858.868785 NIGHT", "status": "skipped", "tx": None},
+             {"date": "2026-08-18", "amount": "46,832.755610 NIGHT", "status": "confirmed", "tx": TX},
+             {"date": "2026-11-16", "amount": "5,717.737570 NIGHT", "status": "pending", "tx": MID_TX}]
+    text = onchain.finding_lines(_result(night, _calls(20), thaw_schedule={"ok": True, "thaws": thaws}),
+                                 today="2026-10-01")[0]
+    assert "found 3 transactions in which it received NIGHT" in text and "the other 2 receipts" in text
+    assert ("lists 3 thaws for this address, 55,409.361965 NIGHT in all: 1 skipped (2,858.868785 NIGHT), "
+            "1 confirmed (46,832.755610 NIGHT), 1 pending (5,717.737570 NIGHT).") in text
+    assert "The next thaw date is 2026-11-16 (5,717.737570 NIGHT, pending)." in text
+    later = onchain.finding_lines(_result({**night, "receipts": 1}, _calls(7),
+                                          thaw_schedule={"ok": True, "thaws": [], "none_found": True}),
+                                  today="2026-12-11")[0]
+    assert "read all 7 transactions this address has and found one NIGHT receipt" in later
+    assert "no thaws registered" in later and "next thaw" not in later
+
+
+def test_findings_when_the_check_failed():
+    failed = {"address": ADDR, "ok": False, "error": "GridScan agent returned HTTP 500", "night": None,
+              "checked_at": "2026-12-11 09:00 UTC"}
+    assert onchain.finding_lines(failed)[0].startswith("What this shows: nothing yet.")
+    assert onchain.summary_section([failed]) == onchain.section([failed]) + "\n" + onchain.finding_lines(failed)[0]
