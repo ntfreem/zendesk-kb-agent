@@ -93,15 +93,21 @@ UNDERSTANDING = {"customer_requests": [], "resolved_issues": [],
                  "conflicts": [], "kb_search_query": "redemption failed", "needs_destination_address": True}
 
 
-def _run(monkeypatch, draft):
+def _run(monkeypatch, draft, text="**Overview:** Redemption failed.", chain=None, systems=None):
     async def fake(self, model, system, user, schema=None):
         usage = {"input_tokens": 1, "output_tokens": 1}
         if schema and "current_issue" in json.dumps(schema):
             return {"text": "", "data": UNDERSTANDING, "usage": usage}
         if schema:
             return {"text": "", "data": draft, "usage": usage}
-        return {"text": "**Overview:** Redemption failed.", "data": None, "usage": usage}
+        if systems is not None:
+            systems.append(system)
+        return {"text": text, "data": None, "usage": usage}
     monkeypatch.setattr(llm_mod.Claude, "complete", fake)
+    if chain is not None:
+        async def lookups(url, addresses, thaw_url=""):
+            return chain
+        monkeypatch.setattr(onchain, "lookups", lookups)
     agent = TicketAnalysisAgent(AgentConfig(database_url="postgresql://x:y@127.0.0.1:1/none", anthropic_api_key="k"))
     evidence = {g: {"context": "kb", "entries": [], "candidates": 0, "ranked": []}
                 for g in ("knowledge", "ticket_solutions", "urls", "documents")} | {"linked_not_sent": []}
@@ -231,3 +237,59 @@ def test_adjacent_refs_merge_and_chat_transcripts_are_labelled():
     assert highlights.readable_refs("Sent [c1][c2] and (c2) [c1]", comments) == (
         "Sent [#1, customer, 2 Dec; #2, chat transcript, 2 Dec] and "
         "[#2, chat transcript, 2 Dec; #1, customer, 2 Dec]")
+
+
+# The summary is capped at 1,500 characters; GridScan's checks, the spam banner and the address warning stay whole.
+GRIDSCAN = [{"address": ADDR, "ok": False, "error": f"GridScan agent returned HTTP 50{i}",
+             "checked_at": "2026-12-02 09:00 UTC"} for i in range(3)]
+
+
+def test_short_text_is_left_alone():
+    assert highlights.shorten("  Short.  ", 100) == "Short."
+    assert highlights.cap_summary("Body.", "Notes.", top=("Top.", None), bottom=("Chain.",)) == \
+        "Top.\n\nBody.\n\nNotes.\n\nChain."
+
+
+def test_shorten_cuts_at_a_word_and_closes_bold():
+    cut = highlights.shorten("**Overview:** " + "word " * 100, 80)
+    assert len(cut) <= 80 and cut.endswith("…") and not cut.endswith("wor…")
+    bold = highlights.shorten("Intro " + "**" + "x y " * 60 + "**", 70)
+    assert len(bold) <= 70 and bold.count("**") == 2 and bold.endswith("…**")
+    assert highlights.shorten("word " * 50, 40) == ""  # too little room: left out, not a stub
+
+
+def test_notes_are_trimmed_first_then_the_summary_and_protected_parts_stay_whole():
+    top, bottom = "T" * 300, "G" * 700
+    out = highlights.cap_summary("summary " * 40, "note " * 200, top=(top,), bottom=(bottom,))
+    assert len(out) <= 1500 and out.startswith(top + "\n\nsummary") and out.endswith("…\n\n" + bottom)
+    assert ("summary " * 40).strip() + "\n\nnote" in out  # the summary fit, so only the notes were cut
+    out = highlights.cap_summary("summary " * 200, "note " * 200, top=(top,), bottom=(bottom,))
+    assert len(out) <= 1500 and "note" not in out and out.endswith("…\n\n" + bottom)
+
+
+def test_gridscan_is_kept_whole_even_past_the_limit():
+    chain = "G" * 1600
+    assert highlights.cap_summary("summary " * 50, "notes", bottom=(chain,)) == chain
+
+
+def test_full_run_caps_the_summary_and_keeps_every_gridscan_check(monkeypatch):
+    systems = []
+    result = _run(monkeypatch, {"status": "supported", "draft": "Do the check.", "reason": "r",
+                                "tech_notes_used": [SENT[1]["title"]]},
+                  text="**Overview:** " + "The redemption failed again. " * 80, chain=GRIDSCAN, systems=systems)
+    summary, section = result["summary"], onchain.section(GRIDSCAN)
+    assert len(summary) <= highlights.SUMMARY_MAX_CHARS
+    assert summary.startswith("**⚠ Destination address needed:**") and summary.endswith("\n\n" + section)
+    assert summary.count("…") == 2 and "Tech Note" not in summary  # the written summary was trimmed; no room for the note
+    assert result["solution"]["draft"] == f"Do the check.\n\n{section}"  # the draft isn't capped
+    room = highlights.SUMMARY_MAX_CHARS - len(section) - 2
+    assert prompts.summary_length(room) in systems[-1]  # the model was told how much room it has
+
+
+def test_full_run_under_the_limit_is_unchanged(monkeypatch):
+    result = _run(monkeypatch, {"status": "supported", "draft": "Do the check.", "reason": "r",
+                                "tech_notes_used": [SENT[1]["title"]]}, chain=GRIDSCAN)
+    assert result["summary"].count("…") == 1  # only the shortened address in the warning; nothing trimmed
+    assert f"**Tech Note used by the suggested solution: {SENT[1]['title']}**\n{TEXTS['tn1']['content']}" \
+        in result["summary"]
+    assert result["summary"].endswith(onchain.section(GRIDSCAN))

@@ -80,7 +80,8 @@ class TicketAnalysisAgent:
         if highlights.spam_flag(request):  # flagged as spam: a one-line description only
             system = prompts.SPAM_SUMMARY_SYSTEM
         else:
-            system = prompts.SUMMARY_SYSTEM + prompts.settings_prompt(
+            room = highlights.SUMMARY_MAX_CHARS - (len(onchain.section(chain)) + 2 if chain else 0)
+            system = prompts.SUMMARY_SYSTEM + prompts.summary_length(room) + prompts.settings_prompt(
                 request.get("persona"), request.get("bot_name"), request.get("summary_instructions"), "summary")
         user = json.dumps(summary_input, indent=1)
         out = await llm.complete(model, system, user)
@@ -242,14 +243,13 @@ class TicketAnalysisAgent:
                 except Exception as e:
                     logger.error(f"Tech Note text lookup failed: {e}")
                     note_texts = {}
-                if notes_section := highlights.tech_note_section(tech_notes, note_texts):
-                    summary = f"{summary.rstrip()}\n\n{notes_section}"
-                if destination["warning"]:
-                    summary = f"{destination['warning']}\n\n{summary.lstrip()}"
-                if banner := highlights.spam_banner(spam):  # first thing in the summary
-                    summary = f"{banner}\n\n{summary.lstrip()}"
-                if chain:  # the same fixed line(s), added in code, in both outputs
-                    summary = f"{summary.rstrip()}\n\n{onchain.section(chain)}"
+                # Capped as a whole: the banner (first), the address warning and GridScan's checks (last) are
+                # kept in full; the written summary is trimmed next and the Tech Notes first.
+                summary = highlights.cap_summary(
+                    summary, highlights.tech_note_section(tech_notes, note_texts),
+                    top=(highlights.spam_banner(spam), destination["warning"]),
+                    bottom=(onchain.section(chain),) if chain else ())
+                if chain:  # the same fixed line(s), added in code, in the draft too
                     solution["draft"] = f"{solution['draft'].rstrip()}\n\n{onchain.section(chain)}"
             finally:
                 if not chain_task.done():

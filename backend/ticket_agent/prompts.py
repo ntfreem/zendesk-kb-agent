@@ -170,6 +170,14 @@ DRAFT_SCHEMA = {
 }
 
 
+def summary_length(room: int) -> str:
+    """The summary's length limit. Comment refs are expanded afterwards, so the model is given some headroom."""
+    target = max(200, int(room * 0.8) - 100)
+    return (f"\nLENGTH: the system cuts the finished summary off at a hard limit, so keep yours under {target} "
+            "characters, comment refs included. Lead with where things stand now and what the agent needs to do; "
+            "cite only the most important comment refs, and drop background before dropping the current state.")
+
+
 def settings_prompt(persona: str, bot_name: str, rules: str, task: str) -> str:
     """Caller-supplied persona and instructions; trusted, and they win on length/structure."""
     persona, rules = (persona or "").strip(), (rules or "").strip()

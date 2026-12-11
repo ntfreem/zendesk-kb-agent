@@ -8,6 +8,9 @@
   a double-highlighted banner opens the summary, so the agent updates the ticket instead of answering it.
 - Destination address: on claim/redemption/NIGHT tickets (as the understanding pass flags them), when the customer
   gave no valid Cardano mainnet address, a highlighted line at the top asks the support agent to request it.
+
+The whole summary is capped at SUMMARY_MAX_CHARS (cap_summary). GridScan's on-chain checks, the spam banner and the
+address warning are always kept in full; the written summary is trimmed next, and the Tech Notes go first.
 """
 import re
 from datetime import datetime
@@ -72,6 +75,35 @@ def spam_banner(flag: dict | None) -> str | None:
     reason = f" Reason: {flag['reason'].rstrip('.')}." if flag["reason"] else ""
     return (f"**⚠⚠ {title} ⚠⚠**\n**{who}.{reason} Review it and update the ticket before replying; "
             f"if it is spam, don't answer it.**")
+
+
+SUMMARY_MAX_CHARS = 1500
+_MIN_PIECE = 60  # a trimmed piece shorter than this is left out rather than shown as a stub
+
+
+def shorten(text: str, limit: int) -> str:
+    """text cut to at most limit characters at a word break, ending in "…"; "" when too little room is left."""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    if limit < _MIN_PIECE:
+        return ""
+    cut = text[:limit - 3]  # room for "…" and a closing "**"
+    cut = cut[:max(cut.rfind(" "), cut.rfind("\n"))] if re.search(r"\s", cut) else cut
+    cut = cut.rstrip(" \n,;:-–—") + "…"
+    return cut + "**" if cut.count("**") % 2 else cut  # don't leave bold text open
+
+
+def cap_summary(body: str, notes: str = "", top: tuple = (), bottom: tuple = (),
+                limit: int = SUMMARY_MAX_CHARS) -> str:
+    """The summary in at most limit characters. top (spam banner, address warning) and bottom (GridScan's
+    on-chain checks) are always kept in full; the written summary is trimmed next, the Tech Notes first."""
+    top = [p.strip() for p in top if p and p.strip()]
+    bottom = [p.strip() for p in bottom if p and p.strip()]
+    room = limit - sum(len(p) + 2 for p in top + bottom)  # each kept part is joined with a blank line
+    body = shorten(body, room)
+    notes = shorten(notes, room - len(body) - 2 if body else room)
+    return "\n\n".join(top + [p for p in (body, notes) if p] + bottom)
 
 
 def one_line(text: str, limit: int = 300) -> str:
