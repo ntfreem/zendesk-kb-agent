@@ -7,8 +7,9 @@ questions with the Gridscan API). Only one thing is asked: its NIGHT receipts am
 transactions, with the exact API calls spelled out so it fits in the GridScan agent's few rounds of calls.
 The answer is parsed in code, the latest receipt is chosen in code into one fixed line ("Latest NIGHT receipt: ..." or "No NIGHT
 received"), which is appended to both the summary and the suggested solution. Lookups run while the thread is read.
-When the address received NIGHT, its Midnight redemption (thaw) schedule is then fetched directly from the Midnight
-redemption API and listed under that line, in both outputs. At the same time the latest receipt's transaction is
+When the address received NIGHT, its Midnight redemption (thaw) schedule is then fetched (through the GridScan agent V2's
+Midnight API by default, or directly from the redemption API when MIDNIGHT_THAW_URL names it) and listed under that
+line, in both outputs. At the same time the latest receipt's transaction is
 fetched raw through the GridScan agent, and code works out who sent the NIGHT (a script address, as in a redemption
 payout, or an ordinary wallet) and explains it together with the schedule.
 
@@ -86,6 +87,9 @@ _ADDRESS = re.compile(r"^[A-Za-z0-9_]{20,130}$")
 _ERROR_TYPE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,59}$")
 # HTTP 400 with this type is the API's answer for an address it has no thaws for, not a failure.
 NO_THAWS_TYPE = "no_redeemable_thaws"
+# thaw_url value meaning "through the GridScan agent V2" (its midnight_getThawSchedule tool, called without the model).
+THAW_VIA_V2 = "v2"
+V2_THAW_TOOL = "midnight_getThawSchedule"
 
 
 _BLOCK_TIME = re.compile(r"\bblock_time\s*[=:]\s*`?(\d{9,11})`?")
@@ -223,6 +227,40 @@ def _error_type(response: httpx.Response) -> str | None:
     except Exception:
         return None
     return kind if isinstance(kind, str) and _ERROR_TYPE.match(kind) else None
+
+
+async def thaw_schedule_v2(url: str, address: str, client: httpx.AsyncClient) -> dict:
+    """The schedule through the GridScan agent V2 (same answer as the direct call, same checks). No fallback to the
+    direct call: when V2 can't answer, the schedule is shown as not checked."""
+    result = {"ok": False, "thaws": [], "error": None}
+    try:
+        response = await client.post(f"{url}/api/tools/{V2_THAW_TOOL}/call", json={"arguments": {"address": address}},
+                                     timeout=THAW_TIMEOUT)
+        if response.status_code != 200:
+            result["error"] = f"GridScan agent returned HTTP {response.status_code} for the redemption lookup"
+        else:
+            body = response.json()
+            status, data = body.get("status_code"), body.get("data")
+            kind = data.get("type") if isinstance(data, dict) else None
+            kind = kind if isinstance(kind, str) and _ERROR_TYPE.match(kind) else None
+            if status == 200:
+                if (thaws := parse_thaws(data)) is None:
+                    result["error"] = "redemption API's answer wasn't in the expected form"
+                else:
+                    result.update(ok=True, thaws=thaws)
+            elif status == 400 and kind == NO_THAWS_TYPE:
+                return {"ok": True, "thaws": [], "error": None, "none_found": True}
+            elif not isinstance(status, int) or status <= 0:
+                result["error"] = "redemption API isn't reachable (through the GridScan agent)"
+            else:
+                result["error"] = f"redemption API returned HTTP {status}" + (f", {kind}" if kind else "")
+    except httpx.TimeoutException:
+        result["error"] = f"redemption API didn't answer within {int(THAW_TIMEOUT)} seconds"
+    except Exception as e:
+        result["error"] = f"GridScan agent isn't reachable for the redemption lookup: {type(e).__name__}"
+    if result["error"]:
+        logger.warning(f"Redemption schedule failed for {address[:12]}…: {result['error']}")
+    return result
 
 
 async def thaw_schedule(thaw_url: str, address: str, client: httpx.AsyncClient) -> dict:
@@ -419,8 +457,9 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient, thaw_url: st
             if result["ok"] and result["night"]["received"]:
                 source = receipt_source(url, address, result["night"]["tx"], client)
                 if thaw_url:
-                    result["thaw_schedule"], result["receipt_source"] = await asyncio.gather(
-                        thaw_schedule(thaw_url, address, client), source)
+                    schedule = (thaw_schedule_v2(url, address, client) if thaw_url == THAW_VIA_V2
+                                else thaw_schedule(thaw_url, address, client))
+                    result["thaw_schedule"], result["receipt_source"] = await asyncio.gather(schedule, source)
                 else:
                     result["receipt_source"] = await source
     except httpx.TimeoutException:
