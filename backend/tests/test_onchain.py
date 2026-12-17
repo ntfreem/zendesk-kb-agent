@@ -62,7 +62,7 @@ def test_lookup_asks_only_about_night_receipts_and_code_picks_the_latest():
     assert ADDR in question and onchain.NIGHT_UNIT in question and "every transaction" in question
     assert "20 most recent" in question and "order=desc and count=20" in question and "one single round" in question
     assert "balance" not in question.lower()
-    assert seen[0]["session_id"].startswith("ticket-agent-")
+    assert seen[0]["session_id"].startswith("zendesk-ticket-agent:")
 
 
 def test_no_night_received():

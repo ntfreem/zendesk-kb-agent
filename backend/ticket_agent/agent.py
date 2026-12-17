@@ -10,6 +10,7 @@ from . import guard, highlights, onchain, prompts
 from .samples import SAMPLE_KB
 from .config import AgentConfig
 from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KnowledgeBase
+from .v2kb import V2KnowledgeBase
 from .llm import Claude, LLMError
 from .store import RunStore
 from .thread import chunk_thread, normalize_comments, thread_text
@@ -21,7 +22,8 @@ logger = logging.getLogger("ticket_agent")
 class TicketAnalysisAgent:
     def __init__(self, config: AgentConfig):
         self.config = config
-        self.kb = KnowledgeBase(config)
+        # KB_RETRIEVAL_BACKEND=v2: knowledge comes from Gridscan API Agent V2; otherwise the direct search.
+        self.kb = V2KnowledgeBase(config) if config.kb_backend == "v2" else KnowledgeBase(config)
         self.runs: RunStore | None = None
 
     async def initialize(self) -> None:
@@ -158,6 +160,11 @@ class TicketAnalysisAgent:
         out = []
         kb = self.kb
         vec = kb.vector_status
+        if getattr(kb, "backend", "") == "v2":
+            if kb.v2_error:
+                out.append({"code": "knowledge_unavailable", "message": f"Knowledge retrieval: {kb.v2_error}. "
+                            "Suggested solutions will be Needs agent review until it works."})
+            return out
         if kb.bm25_error or kb.bm25_runtime_error:
             out.append({"code": "bm25_failed", "message": kb.bm25_runtime_error or kb.bm25_error})
         if kb.bm25_mode != "paradedb" and not kb.bm25_error:
@@ -217,7 +224,8 @@ class TicketAnalysisAgent:
             # A ticket flagged as spam gets none.
             chain_task = asyncio.create_task(onchain.lookups(
                 self.config.gridscan_agent_url, [] if spam else onchain.addresses_to_check(all_comments),
-                self.config.midnight_thaw_url))
+                self.config.midnight_thaw_url,
+                **({"token": self.config.gridscan_agent_token} if self.config.gridscan_agent_token else {})))
             try:
                 understanding, passes, full, comments = await self.build_understanding(
                     llm, model, ticket, max(2000, chunk_chars))
@@ -285,7 +293,9 @@ class TicketAnalysisAgent:
                             "own_ticket_left_out": evidence.get("own_ticket_left_out", [])},
                 "source_groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}
                                   for i, g in enumerate(KB_DRAFT_GROUPS, 1)],
-                "warnings": await self.warnings(instance_id),
+                "warnings": await self.warnings(instance_id) + ([{"code": "knowledge_unavailable", "message":
+                            f"Knowledge retrieval failed for this run: {evidence['retrieval']['error']}"}]
+                            if (evidence.get("retrieval") or {}).get("error") else []),
                 "dry_run": dry_run, "saved": not dry_run,
                 "provenance": {
                     "llm": {"provider": "anthropic", "stand_in": False,

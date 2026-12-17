@@ -267,12 +267,35 @@ def parse_source(data, address: str, tx: str) -> dict | None:
                          "utxos": q} for a, q in senders.items()]}
 
 
+def _session() -> str:
+    """A fresh session per GridScan call (no memory from other tickets), namespaced for this service so it can't
+    collide with another application's sessions on a shared agent."""
+    return f"zendesk-ticket-agent:{uuid.uuid4().hex}"
+
+
+async def _chat(client: httpx.AsyncClient, url: str, message: str) -> httpx.Response:
+    """POST /api/chat in a new session, then delete the session: the agent keeps sessions in memory (shared with
+    other applications) until they expire, so one-shot lookups shouldn't leave theirs behind."""
+    session = _session()
+    try:
+        return await client.post(f"{url}/api/chat", json={"message": message, "session_id": session})
+    finally:
+        try:
+            await client.delete(f"{url}/api/sessions/{session}", timeout=HEALTH_TIMEOUT)
+        except Exception:
+            pass
+
+
+def _auth(token: str) -> dict:
+    # The GridScan Agent V2 checks X-API-Key; the Bearer header is kept for agents that read it.
+    return {"X-API-Key": token, "Authorization": f"Bearer {token}"} if token else {}
+
+
 async def receipt_source(url: str, address: str, tx: str, client: httpx.AsyncClient) -> dict:
     """The latest receipt's raw transaction, fetched through the GridScan agent; the reading is done here in code."""
     result = {"ok": False, "tx": tx, "senders": [], "error": None}
     try:
-        response = await client.post(f"{url}/api/chat", json={"message": SOURCE_QUESTION.format(tx=tx),
-                                                             "session_id": f"ticket-agent-{uuid.uuid4().hex}"})
+        response = await _chat(client, url, SOURCE_QUESTION.format(tx=tx))
         if response.status_code != 200:
             result["error"] = f"GridScan agent returned HTTP {response.status_code}"
         else:
@@ -376,9 +399,7 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient, thaw_url: st
     result = {"address": address, "ok": False, "reply": "", "error": None, "api_calls": [],
               "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
     try:
-        response = await client.post(f"{url}/api/chat", json={
-            "message": QUESTION.format(address=address, night_unit=NIGHT_UNIT, window=TX_WINDOW),
-            "session_id": f"ticket-agent-{uuid.uuid4().hex}"})  # fresh session: no memory from other tickets
+        response = await _chat(client, url, QUESTION.format(address=address, night_unit=NIGHT_UNIT, window=TX_WINDOW))
         if response.status_code != 200:
             result["error"] = f"GridScan agent returned HTTP {response.status_code}"
             try:
@@ -412,10 +433,10 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient, thaw_url: st
     return result
 
 
-async def lookups(url: str, addresses: list[str], thaw_url: str = "") -> list[dict]:
+async def lookups(url: str, addresses: list[str], thaw_url: str = "", token: str = "") -> list[dict]:
     if not url or not addresses:
         return []
-    async with httpx.AsyncClient(timeout=LOOKUP_TIMEOUT) as client:
+    async with httpx.AsyncClient(timeout=LOOKUP_TIMEOUT, headers=_auth(token)) as client:
         return list(await asyncio.gather(*(lookup(url, a, client, thaw_url) for a in addresses)))
 
 
