@@ -26,6 +26,9 @@ class AgentConfig:
     gridscan_agent_url: str = ""
     # The GridScan agent's API key (AGENT_API_KEY on the agent), sent as X-API-Key; empty = no key (V1).
     gridscan_agent_token: str = ""
+    # Where knowledge for suggested solutions comes from: "v2" (Gridscan API Agent V2, with this agent's key)
+    # or "paradedb" (the direct database search, kept for rollback).
+    kb_backend: str = "paradedb"
     # Midnight redemption (thaw) schedule, fetched for addresses that received NIGHT; empty = off.
     midnight_thaw_url: str = "https://mainnet.prod.gd.midnighttge.io/thaws/{address}/schedule"
 
@@ -41,4 +44,5 @@ class AgentConfig:
             gridscan_agent_url=(os.environ.get("GRIDSCAN_AGENT_URL") or "").strip().rstrip("/"),
             gridscan_agent_token=(os.environ.get("GRIDSCAN_AGENT_TOKEN") or "").strip(),
             midnight_thaw_url=os.environ.get("MIDNIGHT_THAW_URL", cls.midnight_thaw_url).strip(),
+            kb_backend="v2" if (os.environ.get("KB_RETRIEVAL_BACKEND") or "").strip().lower() == "v2" else "paradedb",
         )
