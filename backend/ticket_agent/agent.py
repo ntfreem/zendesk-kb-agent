@@ -217,7 +217,8 @@ class TicketAnalysisAgent:
             # A ticket flagged as spam gets none.
             chain_task = asyncio.create_task(onchain.lookups(
                 self.config.gridscan_agent_url, [] if spam else onchain.addresses_to_check(all_comments),
-                self.config.midnight_thaw_url))
+                self.config.midnight_thaw_url,
+                **({"token": self.config.gridscan_agent_token} if self.config.gridscan_agent_token else {})))
             try:
                 understanding, passes, full, comments = await self.build_understanding(
                     llm, model, ticket, max(2000, chunk_chars))
