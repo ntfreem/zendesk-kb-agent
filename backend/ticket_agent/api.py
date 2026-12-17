@@ -59,6 +59,8 @@ class AnalyzeRequest(BaseModel):
     custom_instructions: str = ""
     summary_instructions: str = ""
     linked_source_ids: list[str] = []
+    # The ticket's own saved Knowledge Base entry, from BridgeBot's mapping (entries don't name their ticket).
+    own_source_ids: list[str] = Field([], max_length=20)
     chunk_chars: Optional[int] = Field(None, ge=2000, le=200000)
     dry_run: bool = False  # test mode: nothing is written to the database
     spam: Optional[Spam] = None

@@ -14,7 +14,7 @@ import httpx
 
 from .config import AgentConfig
 from .kb import (KB_DRAFT_GROUPS, SOLUTION_ISSUE_PREFIXES, SOLUTION_SEPARATOR, KnowledgeBase, entry_view,
-                 solution_ticket)
+                 is_own_entry)
 
 logger = logging.getLogger("ticket_agent.v2kb")
 
@@ -133,9 +133,11 @@ class V2KnowledgeBase(KnowledgeBase):
                 "rrf": h.get("score") or 0.0}
 
     # ── retrieval with BridgeBot's evidence rules ──
-    async def draft_evidence(self, query: str, instance_id: str, linked_ids: list[str], ticket_id=None) -> dict:
+    async def draft_evidence(self, query: str, instance_id: str, linked_ids: list[str], ticket_id=None,
+                             own_ids=()) -> dict:
         linked = frozenset(linked_ids or [])
         own = str(ticket_id).strip() if ticket_id is not None and str(ticket_id).strip() else None
+        own_ids = frozenset(str(i) for i in own_ids or ())
         evidence, sent, own_left_out = {}, set(), set()
         main, extra, error = {}, {}, None
         if (query or "").strip():
@@ -157,9 +159,9 @@ class V2KnowledgeBase(KnowledgeBase):
             have = {r["id"] for r in ranked}
             ranked += [{**r, "linked": True, "boosted": False, "score": r["rrf"]}
                        for r in (self._row(h) for h in extra.get(group) or []) if r["id"] not in have]
-            if own is not None:
-                own_left_out |= {r["source_id"] for r in ranked if str(solution_ticket(r)) == own}
-                ranked = [r for r in ranked if str(solution_ticket(r)) != own]
+            if own is not None or own_ids:
+                own_left_out |= {r["source_id"] for r in ranked if is_own_entry(r, own, own_ids)}
+                ranked = [r for r in ranked if not is_own_entry(r, own, own_ids)]
             if group == "ticket_solutions":
                 ranked = await self.pair_solution_evidence(instance_id, ranked)
             context, used = self.group_context(ranked, group)
@@ -176,7 +178,7 @@ class V2KnowledgeBase(KnowledgeBase):
         except V2Unavailable as e:
             linkable, error = {}, error or str(e)
         excluded = [{**entry_view(src), "linked": True} for src in linkable.values()
-                    if own is None or str(solution_ticket(src)) != own]
+                    if not is_own_entry(src, own, own_ids)]
         evidence["linked_not_sent"] = sorted(excluded, key=lambda e: (e["title"] or "").lower())
         evidence["own_ticket_left_out"] = sorted(own_left_out)
         evidence["retrieval"] = {"backend": "gridscan_agent_v2", "error": error}

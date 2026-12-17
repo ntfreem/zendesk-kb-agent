@@ -234,7 +234,7 @@ class TicketAnalysisAgent:
                 summary_task = asyncio.create_task(self.summarize(llm, model, ticket, understanding, request,
                                                                   chain_task, full))
                 evidence = await self.kb.draft_evidence(query, instance_id, request.get("linked_source_ids") or [],
-                                                        ticket.get("id")) \
+                                                        ticket.get("id"), request.get("own_source_ids") or []) \
                     if query else {g: {"context": "", "entries": [], "candidates": 0, "ranked": []}
                                    for g in KB_DRAFT_GROUPS} | {"linked_not_sent": []}
                 t2 = time.monotonic()

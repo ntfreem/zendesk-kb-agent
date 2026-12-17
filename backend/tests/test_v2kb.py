@@ -88,7 +88,24 @@ def test_the_tickets_own_solution_is_left_out_and_saved_solutions_are_paired(v2)
     assert ev["own_ticket_left_out"] == ["sol-own"]
     assert [e["source_id"] for e in ev["ticket_solutions"]["entries"]] == ["sol-9172"]
     ctx = ev["ticket_solutions"]["context"]
-    assert "[Saved solution from Zendesk ticket #9172" in ctx and "Reviewed solution:\nRedeem after the thaw." in ctx
+    assert "[Saved solution from a Zendesk ticket: sol-9172" in ctx and "Reviewed solution:\nRedeem after the thaw." in ctx
+    assert "ticket #" not in ctx                    # the label no longer names the ticket
+
+
+def test_cleaned_entries_are_ticket_solutions_and_the_own_one_is_left_out_by_id(v2):
+    from ticket_agent.kb import SOLUTION_TAG, kb_kind, is_own_entry
+    clean = hit("sol-clean", data_class="customer_ticket_solution", tags=["zendesk", SOLUTION_TAG])
+    assert kb_kind(clean) == "ticket_solution"
+    row = {"source_id": "sol-clean", "tags": clean["tags"]}
+    assert is_own_entry(row, None, {"sol-clean"}) and not is_own_entry(row, "555", set())
+    kb, _ = v2
+    GROUPS["ticket_solutions"].append(clean)
+    try:
+        ev = run(kb.draft_evidence("night not received", WS, [], ticket_id=777, own_ids=["sol-clean"]))
+    finally:
+        GROUPS["ticket_solutions"].remove(clean)
+    assert ev["own_ticket_left_out"] == ["sol-clean"]
+    assert "sol-clean" not in [e["source_id"] for e in ev["ticket_solutions"]["entries"]]
 
 
 def test_linked_entries_get_extra_parts(v2):
