@@ -29,6 +29,8 @@ things anything something someone good bad best really also any much many lot im
 cant wont isnt arent doesnt didnt whats hows
 """.split())
 
+# Saved ticket entries no longer name their ticket (BridgeBot cleans them); this tag marks them instead.
+SOLUTION_TAG = "zendesk-ticket-solution"
 _KB_ZENDESK_TICKET_URL_RE = re.compile(r"^https://[A-Za-z0-9-]+\.zendesk\.com/agent/tickets/(\d+)$")
 _KB_TICKET_SOLUTION_SQL = (
     "(COALESCE(s.url, '') ~ '^https://[A-Za-z0-9-]+\\.zendesk\\.com/agent/tickets/[0-9]+$' "
@@ -121,7 +123,16 @@ def solution_ticket(source: dict) -> int | None:
 
 
 def kb_kind(source: dict) -> str:
-    return "ticket_solution" if solution_ticket(source) is not None else (source.get("type") or "faq")
+    if solution_ticket(source) is not None or SOLUTION_TAG in (source.get("tags") or []):
+        return "ticket_solution"
+    return source.get("type") or "faq"
+
+
+def is_own_entry(source: dict, own_ticket, own_ids) -> bool:
+    """Whether a row or entry is the analysed ticket's own saved entry: by BridgeBot's mapping (own_ids,
+    for entries without a ticket number) or, for older entries, by the ticket number they carry."""
+    sid = source.get("source_id") or source.get("id")
+    return (sid is not None and str(sid) in own_ids) or (own_ticket is not None and str(solution_ticket(source)) == own_ticket)
 
 
 def entry_view(source: dict) -> dict:
@@ -363,7 +374,7 @@ class KnowledgeBase:
         kind, title = kb_kind(r), r.get("title") or "Untitled"
         part = f" — part {r['part']} of {r['parts']}" if (r.get("parts") or 1) > 1 else ""
         if kind == "ticket_solution":
-            text = f"[Saved solution from Zendesk ticket #{solution_ticket(r)}: {title}{part}]"
+            text = f"[Saved solution from a Zendesk ticket: {title}{part}]"
         elif kind == "url":
             text = f"[Web page {r.get('url') or ''}: {title}{part}]"
         elif kind == "document":
@@ -452,12 +463,14 @@ class KnowledgeBase:
         return {r["id"]: dict(r) for r in rows}
 
     async def draft_evidence(self, query: str, instance_id: str, linked_ids: list[str],
-                             ticket_id=None) -> dict:
+                             ticket_id=None, own_ids=()) -> dict:
         """All four group searches in priority order, plus linked entries that weren't sent.
         ticket_id: the ticket being analysed. Its own saved solutions are left out: evidence about a
-        ticket can't come from an earlier analysis of the same ticket."""
+        ticket can't come from an earlier analysis of the same ticket. own_ids: its saved entry, as BridgeBot
+        maps it (entries no longer carry the ticket number)."""
         linked = frozenset(linked_ids or [])
         own = str(ticket_id).strip() if ticket_id is not None and str(ticket_id).strip() else None
+        own_ids = frozenset(str(i) for i in own_ids or ())
         evidence, sent, own_left_out = {}, set(), set()
         try:
             reference = await self.reference_scores(query, instance_id) if linked else None
@@ -470,9 +483,9 @@ class KnowledgeBase:
             except Exception as e:
                 logger.error(f"KB search failed group={group}: {e}")
                 ranked = []
-            if own is not None:
-                own_left_out |= {r["source_id"] for r in ranked if str(solution_ticket(r)) == own}
-                ranked = [r for r in ranked if str(solution_ticket(r)) != own]
+            if own is not None or own_ids:
+                own_left_out |= {r["source_id"] for r in ranked if is_own_entry(r, own, own_ids)}
+                ranked = [r for r in ranked if not is_own_entry(r, own, own_ids)]
             if group == "ticket_solutions":
                 ranked = await self.pair_solution_evidence(instance_id, ranked)
             context, used = self.group_context(ranked, group)
@@ -487,7 +500,7 @@ class KnowledgeBase:
             sent |= {e["source_id"] for e in used}
         excluded = [{**entry_view(src), "linked": True}
                     for src in (await self.linkable_sources(instance_id, sorted(linked - sent))).values()
-                    if own is None or str(solution_ticket(src)) != own]
+                    if not is_own_entry(src, own, own_ids)]
         evidence["linked_not_sent"] = sorted(excluded, key=lambda e: (e["title"] or "").lower())
         evidence["own_ticket_left_out"] = sorted(own_left_out)
         return evidence

@@ -29,8 +29,9 @@ class AgentConfig:
     # Where knowledge for suggested solutions comes from: "v2" (Gridscan API Agent V2, with this agent's key)
     # or "paradedb" (the direct database search, kept for rollback).
     kb_backend: str = "paradedb"
-    # Midnight redemption (thaw) schedule, fetched for addresses that received NIGHT; empty = off.
-    midnight_thaw_url: str = "https://mainnet.prod.gd.midnighttge.io/thaws/{address}/schedule"
+    # Midnight redemption (thaw) schedule, fetched for addresses that received NIGHT: "v2" = through the GridScan
+    # agent V2 (default); a URL with {address} = directly from that API (e.g. for rollback); empty = off.
+    midnight_thaw_url: str = "v2"
 
     @classmethod
     def from_env(cls) -> "AgentConfig":
