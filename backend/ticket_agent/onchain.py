@@ -7,10 +7,11 @@ questions with the Gridscan API). Only one thing is asked: its NIGHT receipts am
 transactions, with the exact API calls spelled out so it fits in the GridScan agent's few rounds of calls.
 The answer is parsed in code, the latest receipt is chosen in code into one fixed line ("Latest NIGHT receipt: ..." or "No NIGHT
 received"), which is appended to both the summary and the suggested solution. Lookups run while the thread is read.
-When the address received NIGHT, its Midnight redemption (thaw) schedule is then fetched (through the GridScan agent V2's
-Midnight API by default, or directly from the redemption API when MIDNIGHT_THAW_URL names it) and listed under that
-line, in both outputs. At the same time the latest receipt's transaction is
-fetched raw through the GridScan agent, and code works out who sent the NIGHT (a script address, as in a redemption
+Every address's Midnight redemption (thaw) schedule is fetched alongside (through the GridScan agent V2's Midnight API
+by default, or directly from the redemption API when MIDNIGHT_THAW_URL names it), whatever its on-chain history: an
+address that has never been used can still have thaws. It is listed under that line, in both outputs. An address
+GridScan has no record of is reported as having no transaction history, not as a failed lookup. When the address
+received NIGHT, the latest receipt's transaction is fetched raw through the GridScan agent, and code works out who sent the NIGHT (a script address, as in a redemption
 payout, or an ordinary wallet) and explains it together with the schedule.
 
 This question is specific to this agent: the GridScan agent itself and its other users are unchanged.
@@ -51,12 +52,15 @@ NIGHT receipt: block_time=<raw block_time integer> | <NIGHT amount this address 
 quantity_display> | <full tx hash>
 - or, if there are none:
 NIGHT receipts: none
+- or, if the API says the address has no transaction history (no_history):
+NIGHT receipts: no history
 - or, if something couldn't be fetched:
 Lookup problem: <what couldn't be fetched>
 Write the raw block_time integer from the API, not a date; this system converts it."""
 
 _RECEIPT = re.compile(r"^\W*NIGHT receipt:\s*(.+)$", re.I | re.M)
 _NONE = re.compile(r"^\W*NIGHT receipts:\s*none\W*$", re.I | re.M)
+_NO_HISTORY = re.compile(r"^\W*NIGHT receipts:\s*no history\W*$", re.I | re.M)
 _PROBLEM = re.compile(r"Lookup problem:\s*(.+)", re.I)
 _LLM_ERROR = re.compile(r"^\s*LLM error:\s*(.*)", re.I | re.S)
 _DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2})(?::(\d{2}))?)?(?: UTC)?$")
@@ -149,6 +153,10 @@ def parse_receipt(reply: str, api_calls: list[dict] | None = None) -> tuple[dict
     as the reply and the GridScan agent's API calls allow."""
     if error := _llm_error(reply):
         return None, error
+    # A valid address GridScan has no record of (never used): the GridScan agent marks such calls no_history.
+    if (_NO_HISTORY.search(reply) and not _RECEIPT.search(reply)) \
+            or (any(c.get("no_history") for c in api_calls or []) and not _RECEIPT.search(reply)):
+        return {"received": False, "no_history": True}, None
     receipts, bad = [], 0
     for value in _RECEIPT.findall(reply):
         parts = [p.strip().strip("`*").strip() for p in value.split("|")]
@@ -177,6 +185,8 @@ def night_line(result: dict) -> str:
     night = result.get("night")
     if not result["ok"] or not night:
         return f"NIGHT not checked ({result['error']})"
+    if night.get("no_history"):
+        return "No transaction history (a valid address that has never been used on chain), so no NIGHT received"
     if not night["received"]:
         return f"No NIGHT received (in its last {TX_WINDOW} transactions)"
     return f"Latest NIGHT receipt: {night['amount']} on {night['date']} (tx {night['tx']})"
@@ -412,7 +422,7 @@ def source_lines(result: dict) -> list[str]:
 
 
 def thaw_lines(result: dict) -> list[str]:
-    """The redemption schedule shown under the NIGHT line (only for addresses that received NIGHT)."""
+    """The redemption schedule shown under the NIGHT line (checked for every address, whatever its history)."""
     schedule = result.get("thaw_schedule")
     if not schedule:
         return []
@@ -436,6 +446,12 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient, thaw_url: st
     started = time.monotonic()
     result = {"address": address, "ok": False, "reply": "", "error": None, "api_calls": [],
               "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
+    # The redemption schedule doesn't depend on the address's on-chain history, so it's checked for every
+    # address, alongside the NIGHT check (an address that has never been used can still have thaws).
+    schedule = None
+    if thaw_url:
+        schedule = asyncio.ensure_future(thaw_schedule_v2(url, address, client) if thaw_url == THAW_VIA_V2
+                                         else thaw_schedule(thaw_url, address, client))
     try:
         response = await _chat(client, url, QUESTION.format(address=address, night_unit=NIGHT_UNIT, window=TX_WINDOW))
         if response.status_code != 200:
@@ -449,23 +465,23 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient, thaw_url: st
         else:
             data = response.json()
             result["reply"] = with_dates((data.get("reply") or "").strip())
-            result["api_calls"] = [{k: call.get(k) for k in ("endpoint", "status_code", "success", "duration_ms")}
+            result["api_calls"] = [{k: call.get(k) for k in ("endpoint", "status_code", "success", "duration_ms",
+                                                             "no_history") if k != "no_history" or call.get(k)}
                                    for call in data.get("tool_calls") or []]
             result["tokens"] = data.get("tokens_used")
             result["night"], result["error"] = parse_receipt(result["reply"], result["api_calls"])
             result["ok"] = result["error"] is None
             if result["ok"] and result["night"]["received"]:
-                source = receipt_source(url, address, result["night"]["tx"], client)
-                if thaw_url:
-                    schedule = (thaw_schedule_v2(url, address, client) if thaw_url == THAW_VIA_V2
-                                else thaw_schedule(thaw_url, address, client))
-                    result["thaw_schedule"], result["receipt_source"] = await asyncio.gather(schedule, source)
-                else:
-                    result["receipt_source"] = await source
+                result["receipt_source"] = await receipt_source(url, address, result["night"]["tx"], client)
     except httpx.TimeoutException:
         result["error"] = f"GridScan agent didn't answer within {int(LOOKUP_TIMEOUT)} seconds"
     except Exception as e:  # unreachable, bad JSON...
         result["error"] = f"GridScan agent isn't reachable: {type(e).__name__}"
+    if schedule is not None:
+        try:
+            result["thaw_schedule"] = await schedule
+        except Exception as e:
+            result["thaw_schedule"] = {"ok": False, "thaws": [], "error": f"the lookup failed ({type(e).__name__})"}
     if result["error"]:
         logger.warning(f"On-chain lookup failed for {address[:12]}…: {result['error']}")
     result["ms"] = int((time.monotonic() - started) * 1000)
@@ -549,11 +565,15 @@ def finding_lines(result: dict, today: str | None = None) -> list[str]:
     today = today or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     night = result.get("night")
     if not result["ok"] or not night:
-        return ["What this shows: nothing yet. The NIGHT check didn't complete, so this address's NIGHT receipts "
-                "and redemption schedule are unknown. Look it up in GridScan or run the analysis again."]
+        schedule = schedule_description(result, today)
+        return ["What this shows: the NIGHT check didn't complete, so this address's NIGHT receipts are unknown. "
+                "Look it up in GridScan or run the analysis again." + schedule]
     read, complete = txs_read(result)
     if not night["received"]:
-        if read == 0 and complete:
+        if night.get("no_history"):
+            text = ("What this shows: this is a valid address, but GridScan has no transactions for it: it has never "
+                    "been used on chain, so it hasn't received anything, NIGHT included.")
+        elif read == 0 and complete:
             text = ("What this shows: GridScan found no transactions for this address, so it has never received "
                     "anything on chain, NIGHT included.")
         elif read is not None and complete and read < TX_WINDOW:
@@ -562,8 +582,7 @@ def finding_lines(result: dict, today: str | None = None) -> list[str]:
         else:
             text = (f"What this shows: GridScan read this address's {TX_WINDOW} most recent transactions and none "
                     "sent NIGHT to it. Older transactions weren't read, so NIGHT received before them isn't ruled out.")
-        return [text + " The redemption schedule is only looked up for addresses that received NIGHT, so it "
-                       "wasn't checked."]
+        return [text + (schedule_description(result, today) or " The redemption schedule wasn't checked.")]
     window = (f"all {_plural(read, 'transaction')} this address has" if read is not None and complete
               and read < TX_WINDOW else f"this address's {TX_WINDOW} most recent transactions")
     count = night.get("receipts") or 1

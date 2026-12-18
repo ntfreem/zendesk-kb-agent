@@ -278,9 +278,11 @@ def test_night_received_adds_the_redemption_schedule():
     assert onchain.draft_context([result])[0]["redemption_schedule"] == onchain.thaw_lines(result)
 
 
-def test_no_schedule_lookup_without_night_and_failures_are_shown():
-    none, seen = _lookup_with_thaws("NIGHT receipts: none")
-    assert seen == [] and onchain.thaw_lines(none) == [] and "redemption_schedule" not in onchain.draft_context([none])[0]
+def test_schedule_lookup_even_without_night_and_failures_are_shown():
+    none, seen = _lookup_with_thaws("NIGHT receipts: none")      # no NIGHT received: the schedule is still checked
+    assert len(seen) == 1 and onchain.thaw_lines(none)[0].startswith("Redemption schedule (Midnight redemption API)")
+    assert "redemption_schedule" in onchain.draft_context([none])[0]
+    assert "Midnight redemption API" in onchain.finding_lines(none)[0]
     blocked, _ = _lookup_with_thaws(REPLY, thaw_status=403)
     assert blocked["ok"] and onchain.thaw_lines(blocked) == [
         "Redemption schedule not checked (redemption API returned HTTP 403)."]
@@ -399,5 +401,5 @@ def test_findings_for_night_received_count_receipts_and_describe_the_schedule():
 def test_findings_when_the_check_failed():
     failed = {"address": ADDR, "ok": False, "error": "GridScan agent returned HTTP 500", "night": None,
               "checked_at": "2026-12-11 09:00 UTC"}
-    assert onchain.finding_lines(failed)[0].startswith("What this shows: nothing yet.")
+    assert onchain.finding_lines(failed)[0].startswith("What this shows: the NIGHT check didn't complete")
     assert onchain.summary_section([failed]) == onchain.section([failed]) + "\n" + onchain.finding_lines(failed)[0]
