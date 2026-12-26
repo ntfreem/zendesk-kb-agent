@@ -20,7 +20,6 @@ import asyncio
 import logging
 import re
 import time
-import uuid
 from datetime import datetime, timezone
 
 import httpx
@@ -36,35 +35,12 @@ HEALTH_TIMEOUT = 5.0
 NIGHT_UNIT = "0691b2fecca1ac4f53cb6dfb00b7013e561d1f34403b957cbb5af1fa4e49474854"
 # Transactions checked per address. The transactions list only shows ADA, so each one's details are fetched;
 # the GridScan agent allows 6 rounds of API calls per question, so all of them are fetched in a single round.
-TX_WINDOW = 20
-OUT_OF_ROUNDS = "couldn't complete the analysis"  # the GridScan agent's reply when it runs out of rounds
-
-QUESTION = """For Cardano mainnet address {address}: list every transaction in which this address received NIGHT \
-(asset unit {night_unit}), among its {window} most recent transactions. Use only data the API returns.
-Make exactly these API calls, in this order:
-1. GET /api/addresses/{address}/transactions with order=desc and count={window} (newest first; the default order \
-is oldest first, so order=desc is required).
-2. In one single round, GET /api/txs/<hash>/utxos for every transaction from step 1 at once (all in parallel, \
-not one by one). A transaction is a NIGHT receipt when an output to this address contains the NIGHT unit.
-Then reply with only these lines and nothing else:
-- one line per NIGHT receipt, in any order:
-NIGHT receipt: block_time=<raw block_time integer> | <NIGHT amount this address received in that tx, as \
-quantity_display> | <full tx hash>
-- or, if there are none:
-NIGHT receipts: none
-- or, if the API says the address has no transaction history (no_history):
-NIGHT receipts: no history
-- or, if something couldn't be fetched:
-Lookup problem: <what couldn't be fetched>
-Write the raw block_time integer from the API, not a date; this system converts it."""
-
-_RECEIPT = re.compile(r"^\W*NIGHT receipt:\s*(.+)$", re.I | re.M)
-_NONE = re.compile(r"^\W*NIGHT receipts:\s*none\W*$", re.I | re.M)
-_NO_HISTORY = re.compile(r"^\W*NIGHT receipts:\s*no history\W*$", re.I | re.M)
-_PROBLEM = re.compile(r"Lookup problem:\s*(.+)", re.I)
-_LLM_ERROR = re.compile(r"^\s*LLM error:\s*(.*)", re.I | re.S)
-_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2})(?::(\d{2}))?)?(?: UTC)?$")
-_TX = re.compile(r"^`?([0-9a-f]{64})`?$")
+TX_WINDOW = 20  # the address's most recent transactions read for NIGHT receipts
+# The NIGHT check is made of direct, read-only GridScan calls through the GridScan agent's /api/tools/{name}/call:
+# no model is involved, so it doesn't depend on any model setting and can't run out of rounds.
+ADDRESS_TXS_TOOL = "gridscan_address_transactions_api_addresses_address_transactions"
+TX_UTXOS_TOOL = "gridscan_tx_utxos_api_txs_hash_utxos"
+DETAIL_CONCURRENCY = 5  # transaction details fetched at once (the GridScan agent rate-limits per minute)
 
 
 THAW_TIMEOUT = 20.0
@@ -85,8 +61,8 @@ THAW_HEADERS = {
                    "Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0"),
 }
 _THAW_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+_TX = re.compile(r"^`?([0-9a-f]{64})`?$")
 _THAW_STATUS = re.compile(r"^[A-Za-z][A-Za-z _-]{0,29}$")
-SOURCE_QUESTION = "/raw Make exactly one API call, GET /api/txs/{tx}/utxos, and nothing else. Then reply only: done"
 _ADDRESS = re.compile(r"^[A-Za-z0-9_]{20,130}$")
 _ERROR_TYPE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,59}$")
 # HTTP 400 with this type is the API's answer for an address it has no thaws for, not a failure.
@@ -96,88 +72,9 @@ THAW_VIA_V2 = "v2"
 V2_THAW_TOOL = "midnight_getThawSchedule"
 
 
-_BLOCK_TIME = re.compile(r"\bblock_time\s*[=:]\s*`?(\d{9,11})`?")
-
-
-def with_dates(reply: str) -> str:
-    """Replace each raw block_time with its UTC date and time (models convert Unix times unreliably)."""
-    def date(m: re.Match) -> str:
-        return datetime.fromtimestamp(int(m.group(1)), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    return _BLOCK_TIME.sub(date, reply)
-
-
-def _when(text: str) -> datetime | None:
-    m = _DATE.match(text)
-    if not m:
-        return None
-    return datetime.strptime(f"{m.group(1)} {m.group(2) or '00:00'}:{m.group(3) or '00'}", "%Y-%m-%d %H:%M:%S")
-
-
-def _llm_error(reply: str) -> str | None:
-    """The GridScan agent answers "LLM error: <exception>" when its own model call fails (no key, bad key,
-    model unavailable...). Say which, so the note doesn't just call the answer malformed."""
-    m = _LLM_ERROR.match(reply)
-    if not m:
-        return None
-    detail = m.group(1).strip()
-    low = detail.lower()
-    if "missing anthropic api key" in low or "no key is set" in low:
-        return "GridScan agent has no Anthropic API key set"
-    if "authenticationerror" in low or "invalid x-api-key" in low or "invalid api key" in low:
-        return "GridScan agent's Anthropic API key was rejected"
-    first = re.sub(r"^litellm\.", "", detail.splitlines()[0] if detail else "").strip()
-    return f"GridScan agent's model call failed: {_short(first, 200)}"
-
-
-def _api_failure(api_calls: list[dict] | None) -> str | None:
-    """Every GridScan API call failed: usually the GridScan agent's project ID was rejected (401/403)."""
-    calls = list(api_calls or [])
-    if not calls or any(c.get("success") for c in calls):
-        return None
-    codes = sorted({int(c.get("status_code") or 0) for c in calls} - {0})
-    shown = ", ".join(f"HTTP {c}" for c in codes) or "no response"
-    if set(codes) & {401, 403}:
-        return f"the GridScan API rejected the GridScan agent's credentials ({shown}); check its project ID"
-    return f"every GridScan API call failed ({shown})"
-
-
 def _short(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
-
-
-def parse_receipt(reply: str, api_calls: list[dict] | None = None) -> tuple[dict | None, str | None]:
-    """(night, error) from the GridScan answer. night is {"received": False} or the latest receipt,
-    {"received": True, "date", "amount", "tx", "receipts"}: the latest is chosen here in code, by date,
-    because the model doesn't reliably pick it. error says why the answer can't be used, as specifically
-    as the reply and the GridScan agent's API calls allow."""
-    if error := _llm_error(reply):
-        return None, error
-    # A valid address GridScan has no record of (never used): the GridScan agent marks such calls no_history.
-    if (_NO_HISTORY.search(reply) and not _RECEIPT.search(reply)) \
-            or (any(c.get("no_history") for c in api_calls or []) and not _RECEIPT.search(reply)):
-        return {"received": False, "no_history": True}, None
-    receipts, bad = [], 0
-    for value in _RECEIPT.findall(reply):
-        parts = [p.strip().strip("`*").strip() for p in value.split("|")]
-        if len(parts) == 3 and _when(parts[0]) and "NIGHT" in parts[1] and _TX.match(parts[2]):
-            receipts.append({"date": parts[0], "amount": parts[1], "tx": _TX.match(parts[2]).group(1)})
-        else:
-            bad += 1
-    if receipts and not bad and not _NONE.search(reply):  # receipts and "none" together contradict
-        latest = max(receipts, key=lambda r: _when(r["date"]))
-        return {"received": True, **latest, "receipts": len({r["tx"] for r in receipts})}, None
-    if not receipts and not bad and _NONE.search(reply):
-        return {"received": False}, None
-    if error := _api_failure(api_calls):
-        return None, error
-    if OUT_OF_ROUNDS in reply:
-        return None, "GridScan agent ran out of API-call rounds"
-    if m := _PROBLEM.search(reply):
-        return None, f"GridScan agent couldn't check: {m.group(1).strip()[:300]}"
-    if not reply.strip():
-        return None, "GridScan agent sent an empty answer"
-    return None, f"GridScan agent's answer wasn't in the expected form: \"{_short(reply, 100)}\""
 
 
 def night_line(result: dict) -> str:
@@ -315,54 +212,152 @@ def parse_source(data, address: str, tx: str) -> dict | None:
                          "utxos": q} for a, q in senders.items()]}
 
 
-def _session() -> str:
-    """A fresh session per GridScan call (no memory from other tickets), namespaced for this service so it can't
-    collide with another application's sessions on a shared agent."""
-    return f"zendesk-ticket-agent:{uuid.uuid4().hex}"
-
-
-async def _chat(client: httpx.AsyncClient, url: str, message: str) -> httpx.Response:
-    """POST /api/chat in a new session, then delete the session: the agent keeps sessions in memory (shared with
-    other applications) until they expire, so one-shot lookups shouldn't leave theirs behind."""
-    session = _session()
-    try:
-        return await client.post(f"{url}/api/chat", json={"message": message, "session_id": session})
-    finally:
-        try:
-            await client.delete(f"{url}/api/sessions/{session}", timeout=HEALTH_TIMEOUT)
-        except Exception:
-            pass
-
-
 def _auth(token: str) -> dict:
     # The GridScan Agent V2 checks X-API-Key; the Bearer header is kept for agents that read it.
     return {"X-API-Key": token, "Authorization": f"Bearer {token}"} if token else {}
 
 
-async def receipt_source(url: str, address: str, tx: str, client: httpx.AsyncClient) -> dict:
-    """The latest receipt's raw transaction, fetched through the GridScan agent; the reading is done here in code."""
-    result = {"ok": False, "tx": tx, "senders": [], "error": None}
+class _CallFailed(Exception):
+    """The GridScan agent itself refused or failed a direct call (as opposed to the GridScan API answering)."""
+
+
+RETRY_STATUSES = {429, 502, 503, 504}  # GridScan busy or a query timed out ("please retry"): worth one more try
+RETRY_DELAY = 1.5
+
+
+async def _tool_call(client: httpx.AsyncClient, url: str, tool: str, arguments: dict) -> dict:
+    """One read-only GridScan API call by tool name, without the model; retried once if GridScan was busy."""
+    body = await _tool_call_once(client, url, tool, arguments)
+    if body.get("status_code") in RETRY_STATUSES:
+        await asyncio.sleep(RETRY_DELAY)
+        body = await _tool_call_once(client, url, tool, arguments)
+    return body
+
+
+async def _tool_call_once(client: httpx.AsyncClient, url: str, tool: str, arguments: dict) -> dict:
+    response = await client.post(f"{url}/api/tools/{tool}/call", json={"arguments": arguments})
+    if response.status_code != 200:
+        try:
+            detail = response.json().get("detail")
+        except Exception:
+            detail = None
+        extra = f": {_short(detail, 200)}" if isinstance(detail, str) and detail.strip() else ""
+        raise _CallFailed(f"GridScan agent returned HTTP {response.status_code}{extra}")
     try:
-        response = await _chat(client, url, SOURCE_QUESTION.format(tx=tx))
-        if response.status_code != 200:
-            result["error"] = f"GridScan agent returned HTTP {response.status_code}"
-        else:
-            raw = response.json().get("raw_json") or []
-            data = next((e.get("data") for e in raw if isinstance(e, dict)
-                         and str(e.get("endpoint", "")).endswith(f"/txs/{tx}/utxos")), None)
-            parsed = parse_source(data, address, tx) if data is not None else None
-            if data is None:
-                result["error"] = "GridScan agent didn't return the transaction"
-            elif parsed is None:
-                result["error"] = "the transaction wasn't in the expected form"
-            else:
-                result.update(ok=True, **parsed)
-    except httpx.TimeoutException:
-        result["error"] = f"GridScan agent didn't answer within {int(LOOKUP_TIMEOUT)} seconds"
-    except Exception as e:
-        result["error"] = f"GridScan agent isn't reachable: {type(e).__name__}"
-    if result["error"]:
-        logger.warning(f"Receipt source failed for {address[:12]}…: {result['error']}")
+        body = response.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        raise _CallFailed("GridScan agent's answer wasn't in the expected form")
+    return body
+
+
+def _call_log(body: dict, endpoint: str) -> dict:
+    """The call as the results record it (the same fields the chat lookups' tool calls had)."""
+    status = body.get("status_code")
+    return {"endpoint": body.get("endpoint") or endpoint, "status_code": status, "success": status == 200,
+            "duration_ms": body.get("duration_ms")}
+
+
+def _api_error(status, what: str) -> str:
+    if status in (401, 403):
+        return f"the GridScan API rejected the GridScan agent's credentials (HTTP {status}); check its project ID"
+    if not isinstance(status, int) or status <= 0:
+        return f"the GridScan API isn't reachable for the {what} (through the GridScan agent)"
+    return f"the GridScan API returned HTTP {status} for the {what}"
+
+
+def tx_list(data) -> list[dict] | None:
+    """[{tx, block_time}] from an address's transaction list, newest first as asked; None when it isn't one."""
+    rows = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        return None
+    out = []
+    for r in rows:
+        tx, when = (r.get("tx_hash"), r.get("block_time")) if isinstance(r, dict) else (None, None)
+        if not (isinstance(tx, str) and _TX.match(tx)) or isinstance(when, bool) or not isinstance(when, int):
+            return None
+        out.append({"tx": tx, "block_time": when})
+    return out
+
+
+def night_received(data, address: str) -> int | None:
+    """Raw NIGHT units a transaction's outputs paid to address (0 when none); None when it isn't a tx's UTxOs.
+    A transaction is a NIGHT receipt when an output to this address contains the NIGHT unit."""
+    if not isinstance(data, dict) or not isinstance(data.get("outputs"), list):
+        return None
+    total = 0
+    for o in data["outputs"]:
+        if not isinstance(o, dict) or not isinstance(o.get("amount"), list):
+            return None
+        if o.get("address") != address:
+            continue
+        for a in o["amount"]:
+            if isinstance(a, dict) and a.get("unit") == NIGHT_UNIT:
+                if not str(a.get("quantity", "")).isdigit():
+                    return None
+                total += int(a["quantity"])
+    return total
+
+
+async def night_check(url: str, address: str, client: httpx.AsyncClient) -> tuple:
+    """(night, error, api_calls, details): the address's TX_WINDOW newest transactions, each one's UTxOs, and the
+    NIGHT they paid to it, all read in code. night is {"received": False} (plus "no_history" for an address
+    GridScan has never seen) or the latest receipt {"received": True, "date", "amount", "tx", "receipts"}.
+    details: each transaction's UTxOs by hash, so the latest receipt's source needs no second call."""
+    calls: list[dict] = []
+    body = await _tool_call(client, url, ADDRESS_TXS_TOOL, {"address": address, "order": "desc", "count": TX_WINDOW})
+    calls.append(_call_log(body, f"GET /api/addresses/{address}/transactions"))
+    status = body.get("status_code")
+    if status == 404:  # a valid address GridScan has no record of: never used on chain
+        calls[-1]["no_history"] = True
+        return {"received": False, "no_history": True}, None, calls, {}
+    if status != 200:
+        return None, _api_error(status, "transaction list"), calls, {}
+    txs = tx_list(body.get("data"))
+    if txs is None:
+        return None, "GridScan's transaction list wasn't in the expected form", calls, {}
+    limit = asyncio.Semaphore(DETAIL_CONCURRENCY)
+
+    async def detail(tx: str) -> dict:
+        async with limit:
+            return await _tool_call(client, url, TX_UTXOS_TOOL, {"hash": tx})
+    bodies = await asyncio.gather(*(detail(t["tx"]) for t in txs))
+    details, receipts, error = {}, [], None
+    for t, b in zip(txs, bodies):
+        calls.append(_call_log(b, f"GET /api/txs/{t['tx']}/utxos"))
+        if error:
+            continue
+        if b.get("status_code") != 200:
+            error = _api_error(b.get("status_code"), "transaction details")
+            continue
+        received = night_received(b.get("data"), address)
+        if received is None:
+            error = "a transaction's details from GridScan weren't in the expected form"
+            continue
+        details[t["tx"]] = b.get("data")
+        if received:
+            receipts.append({**t, "raw": received})
+    if error:
+        return None, error, calls, details
+    if not receipts:
+        return {"received": False}, None, calls, details
+    latest = max(receipts, key=lambda r: r["block_time"])  # the first of equals: the list is newest first
+    when = datetime.fromtimestamp(latest["block_time"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return ({"received": True, "date": when, "amount": night_amount(latest["raw"]), "tx": latest["tx"],
+             "receipts": len(receipts)}, None, calls, details)
+
+
+def source_from(data, address: str, tx: str) -> dict:
+    """Who spent NIGHT into the latest receipt, read from that transaction's UTxOs (already fetched)."""
+    result = {"ok": False, "tx": tx, "senders": [], "error": None}
+    parsed = parse_source(data, address, tx) if data is not None else None
+    if data is None:
+        result["error"] = "the transaction wasn't fetched"
+    elif parsed is None:
+        result["error"] = "the transaction wasn't in the expected form"
+    else:
+        result.update(ok=True, **parsed)
     return result
 
 
@@ -444,7 +439,7 @@ def thaw_lines(result: dict) -> list[str]:
 
 async def lookup(url: str, address: str, client: httpx.AsyncClient, thaw_url: str = "") -> dict:
     started = time.monotonic()
-    result = {"address": address, "ok": False, "reply": "", "error": None, "api_calls": [],
+    result = {"address": address, "ok": False, "error": None, "api_calls": [],
               "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
     # The redemption schedule doesn't depend on the address's on-chain history, so it's checked for every
     # address, alongside the NIGHT check (an address that has never been used can still have thaws).
@@ -453,26 +448,14 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient, thaw_url: st
         schedule = asyncio.ensure_future(thaw_schedule_v2(url, address, client) if thaw_url == THAW_VIA_V2
                                          else thaw_schedule(thaw_url, address, client))
     try:
-        response = await _chat(client, url, QUESTION.format(address=address, night_unit=NIGHT_UNIT, window=TX_WINDOW))
-        if response.status_code != 200:
-            result["error"] = f"GridScan agent returned HTTP {response.status_code}"
-            try:
-                detail = response.json().get("detail")
-            except Exception:
-                detail = None
-            if isinstance(detail, str) and detail.strip():
-                result["error"] += f": {_short(detail, 200)}"
-        else:
-            data = response.json()
-            result["reply"] = with_dates((data.get("reply") or "").strip())
-            result["api_calls"] = [{k: call.get(k) for k in ("endpoint", "status_code", "success", "duration_ms",
-                                                             "no_history") if k != "no_history" or call.get(k)}
-                                   for call in data.get("tool_calls") or []]
-            result["tokens"] = data.get("tokens_used")
-            result["night"], result["error"] = parse_receipt(result["reply"], result["api_calls"])
-            result["ok"] = result["error"] is None
-            if result["ok"] and result["night"]["received"]:
-                result["receipt_source"] = await receipt_source(url, address, result["night"]["tx"], client)
+        night, error, calls, details = await night_check(url, address, client)
+        result["api_calls"] = calls
+        result["night"], result["error"] = night, error
+        result["ok"] = error is None
+        if result["ok"] and night["received"]:
+            result["receipt_source"] = source_from(details.get(night["tx"]), address, night["tx"])
+    except _CallFailed as e:
+        result["error"] = str(e)
     except httpx.TimeoutException:
         result["error"] = f"GridScan agent didn't answer within {int(LOOKUP_TIMEOUT)} seconds"
     except Exception as e:  # unreachable, bad JSON...
