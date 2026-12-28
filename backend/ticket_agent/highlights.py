@@ -43,14 +43,47 @@ def pick_tech_notes(solution: dict, sent: list[dict]) -> list[dict]:
     return out
 
 
+# SecondFi incident tickets: the SecondFi Tech Note comes first, and the destination address is only an
+# option (the support position is the same for any affected address). Triggered when the customer, in their
+# own comments or a chat transcript, mentions SecondFi.
+_SECONDFI = re.compile(r"\bsecond\s?fi\b", re.IGNORECASE)
+
+
+def mentions_secondfi(comments: list[dict]) -> bool:
+    return any(_SECONDFI.search(c.get("body") or "") for c in comments
+               if c.get("role") == "Customer" or str(c.get("author_id")) == SYSTEM_AUTHOR)
+
+
+def secondfi_note(sent: list[dict]) -> dict | None:
+    """The best-ranked SecondFi incident Tech Note in the knowledge evidence."""
+    for e in sent:
+        key = _key(e.get("title"))
+        if e.get("kind") == TECH_NOTE and _SECONDFI.search(key) and "incident" in key:
+            return {"source_id": e["source_id"], "title": _PART_SUFFIX.sub("", e.get("title") or "").strip(),
+                    "why": "secondfi"}
+    return None
+
+
+SECONDFI_ADDRESS_NOTE = ("**Destination address optional:** the customer mentions the SecondFi incident, so lead with "
+                         "the SecondFi Tech Note above; its answer is the same for any affected address. Ask for the "
+                         "full Cardano destination address (addr1…) only as an option, if the customer wants their "
+                         "allocation checked.")
+
+SECONDFI_DRAFT_LEAD = ("SecondFi incident: lead the reply with the support position in the Tech Note \"{title}\" and "
+                       "answer the customer's questions from it. Don't make the destination address a precondition; "
+                       "offer it as an option: if the customer wants their allocation checked, they can send the full "
+                       "Cardano destination address (addr1…).")
+
+
 def tech_note_section(picked: list[dict], texts: dict[str, dict]) -> str:
     blocks = []
     for p in picked:
         source = texts.get(p["source_id"])
         if not source or not (source.get("content") or "").strip():
             continue
-        head = ("Tech Note used by the suggested solution" if p["why"] == "used" else
-                "Tech Note that matches this ticket's issue (no full solution was suggested)")
+        head = {"used": "Tech Note used by the suggested solution",
+                "secondfi": "SecondFi incident: Tech Note for this ticket"}.get(
+            p["why"], "Tech Note that matches this ticket's issue (no full solution was suggested)")
         blocks.append(f"**{head}: {source.get('title') or p['title']}**\n{source['content'].strip()}")
     return "\n\n".join(blocks)
 

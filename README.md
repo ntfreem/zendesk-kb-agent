@@ -40,7 +40,7 @@ ticket + comments ──► read in order (chunked if long) ──► one accoun
 - **Checks done in code, not just in the prompt:**
   - The draft is never allowed to ask for an ID the customer already gave (`guard.py`).
   - Cardano and Ethereum addresses are validated (`addresses.py`).
-  - Optionally, customer Cardano addresses are looked up through the GridScan agent (`onchain.py`).
+  - Optionally, customer Cardano addresses are looked up through the GridScan agent (`onchain.py`). The NIGHT check uses its direct, read-only tool calls (the address's 20 newest transactions and each one's UTxOs) and reads them in code: no model is involved.
 - **Debug output.** Every response includes the prompts, the KB query with per-part scores, token usage and timings. You can see exactly why it answered the way it did.
 - **Run log.** Runs are saved to its own `ticket_agent_runs` table in the same database, unless you use test mode (`dry_run`). API keys are never stored. The agent never writes to Zendesk, and it only writes to the KB when you run `seed-demo`, which loads sample entries into a `demo` workspace.
 

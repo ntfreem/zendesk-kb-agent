@@ -226,6 +226,7 @@ class TicketAnalysisAgent:
                 self.config.gridscan_agent_url, [] if spam else onchain.addresses_to_check(all_comments),
                 self.config.midnight_thaw_url,
                 **({"token": self.config.gridscan_agent_token} if self.config.gridscan_agent_token else {})))
+            secondfi = None
             try:
                 understanding, passes, full, comments = await self.build_understanding(
                     llm, model, ticket, max(2000, chunk_chars))
@@ -248,8 +249,18 @@ class TicketAnalysisAgent:
                 if spam:  # flagged as spam: the banner and a one-line description, nothing else
                     destination["warning"] = None
                     summary = highlights.one_line(summary)
+                open_issue = understanding["current_issue"].get("has_open_issue") and not spam
                 tech_notes = highlights.pick_tech_notes(solution, evidence["knowledge"]["entries"]) \
-                    if understanding["current_issue"].get("has_open_issue") and not spam else []
+                    if open_issue else []
+                # SecondFi incident: its Tech Note first, and the destination address only as an option.
+                secondfi = highlights.secondfi_note(evidence["knowledge"]["entries"]) \
+                    if open_issue and highlights.mentions_secondfi(all_comments) else None
+                if secondfi:
+                    tech_notes = [secondfi] + [n for n in tech_notes if n["source_id"] != secondfi["source_id"]]
+                    if destination["warning"]:
+                        destination["warning"] = highlights.SECONDFI_ADDRESS_NOTE
+                    solution["draft"] = (highlights.SECONDFI_DRAFT_LEAD.format(title=secondfi["title"]) + "\n\n"
+                                         + (solution.get("draft") or "").lstrip())
                 try:
                     note_texts = await self.kb.source_texts(instance_id, [n["source_id"] for n in tech_notes])
                 except Exception as e:
@@ -257,9 +268,11 @@ class TicketAnalysisAgent:
                     note_texts = {}
                 # The written summary and Tech Notes are capped (the notes trimmed first); the banner (first),
                 # the address warning and GridScan's checks (last) are added in full.
+                lead = tech_notes[:1] if secondfi else []
                 summary = highlights.cap_summary(
-                    summary, highlights.tech_note_section(tech_notes, note_texts),
-                    top=(highlights.spam_banner(spam), destination["warning"]),
+                    summary, highlights.tech_note_section(tech_notes[len(lead):], note_texts),
+                    top=(highlights.spam_banner(spam), highlights.tech_note_section(lead, note_texts),
+                         destination["warning"]),
                     bottom=(onchain.summary_section(chain),) if chain else ())
                 if chain:  # the same fixed line(s), added in code, in the draft too
                     solution["draft"] = f"{solution['draft'].rstrip()}\n\n{onchain.section(chain)}"
@@ -281,6 +294,7 @@ class TicketAnalysisAgent:
                 "summary": summary,
                 "tech_notes": tech_notes,
                 "destination_address": destination,
+                "secondfi_incident": bool(secondfi),
                 "spam": spam,
                 "solution": solution,
                 "onchain": [{**{k: r.get(k) for k in ("address", "ok", "checked_at", "error", "night",

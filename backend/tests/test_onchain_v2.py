@@ -1,4 +1,4 @@
-"""GridScan Agent V2 integration of the on-chain check: X-API-Key, namespaced sessions deleted after use. Offline."""
+"""GridScan Agent V2 integration of the on-chain check: X-API-Key on every direct tool call, no model. Offline."""
 import asyncio
 
 import httpx
@@ -8,23 +8,20 @@ from ticket_agent import onchain
 ADDR = "addr1qy095kefntej0adc6cv2nvlq2t7r3c8lv37amdn8jd98n7j58njxy545ldalpghka7sx94479e49pt7w94mc0ehe0kasfvrdam"
 
 
-def test_lookup_sends_the_key_and_deletes_its_session(monkeypatch):
-    seen = []
+def test_lookups_send_the_key_and_use_only_direct_tool_calls(monkeypatch):
+    from tests.test_onchain import _gridscan, ADDR as A
+    chain, seen = _gridscan()
+    keys = []
 
     def handler(request):
-        seen.append((request.method, request.url.path, request.headers.get("x-api-key")))
-        if request.method == "POST":
-            return httpx.Response(200, json={"reply": "NIGHT receipts: none", "tool_calls": [
-                {"endpoint": f"/api/addresses/{ADDR}/transactions", "status_code": 200, "success": True}]})
-        return httpx.Response(200, json={"status": "cleared"})
-
+        keys.append(request.headers.get("x-api-key"))
+        return chain(request)
     real = httpx.AsyncClient
     monkeypatch.setattr(onchain.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
-    [result] = asyncio.run(onchain.lookups("http://gs", [ADDR], "", token="t0ken"))
-    assert result["ok"] is True
-    post, delete = seen
-    assert post[:2] == ("POST", "/api/chat") and post[2] == "t0ken"
-    assert delete[0] == "DELETE" and delete[1].startswith("/api/sessions/zendesk-ticket-agent:") and delete[2] == "t0ken"
+    [result] = asyncio.run(onchain.lookups("http://gs", [A], "", token="t0ken"))
+    assert result["ok"] is True and result["night"]["received"]
+    assert set(keys) == {"t0ken"} and len(keys) == 5  # the list and 4 transactions; no chat, no session to delete
+    assert {tool for tool, _ in seen} == {onchain.ADDRESS_TXS_TOOL, onchain.TX_UTXOS_TOOL}
 
 
 def test_no_key_means_no_auth_headers():
@@ -43,8 +40,8 @@ def test_config_reads_the_token(monkeypatch):
 
 def _v2_thaws(answer=None, http_status=200, raise_exc=None):
     """A V2 agent whose direct tool call returns answer = {"status_code": ..., "data": ...}."""
-    from tests.test_onchain import REPLY, PAYOUT, TX
-    import json
+    from tests.test_onchain import _gridscan, _utxo, PAYOUT, ADDR as A
+    chain, _ = _gridscan(latest={**PAYOUT, "outputs": [_utxo(A, 46832755610)]})
     seen = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -54,13 +51,8 @@ def _v2_thaws(answer=None, http_status=200, raise_exc=None):
                 raise raise_exc
             return httpx.Response(http_status, json={"tool": "midnight_getThawSchedule", "api_id": "midnight",
                                                      "success": answer.get("status_code") == 200, **answer})
-        if request.method == "DELETE":
-            return httpx.Response(200, json={})
-        message = json.loads(request.content)["message"]
-        if message.startswith("/raw"):
-            return httpx.Response(200, json={"reply": "done", "tool_calls": [],
-                                             "raw_json": [{"endpoint": f"GET /api/txs/{TX}/utxos", "data": PAYOUT}]})
-        return httpx.Response(200, json={"reply": REPLY, "tool_calls": []})
+        assert request.headers.get("x-api-key") == "k"  # the NIGHT check's direct calls carry the key too
+        return chain(request)
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler), headers=onchain._auth("k")) as client:
