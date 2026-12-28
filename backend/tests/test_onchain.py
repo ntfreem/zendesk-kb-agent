@@ -297,7 +297,8 @@ def test_night_received_adds_the_redemption_schedule():
     assert seen == [("thaws", f"https://thaws.example/thaws/{ADDR}/schedule")]
     assert onchain.thaw_lines(result) == [
         "Redemption schedule (Midnight redemption API):",
-        "- 2026-02-19: 2,858.868785 NIGHT, skipped",
+        "- 2026-02-19: 2,858.868785 NIGHT, skipped (not redeemed separately: rolled into the 2026-08-18 thaw, "
+        "whose amount includes it)",
         f"- 2026-08-18: 46,832.755610 NIGHT, confirmed (tx {TX}, the latest NIGHT receipt)",  # matches GridScan
         f"- 2026-11-16: 5,717.737570 NIGHT, pending (tx {MID_TX})"]
     assert onchain.section([result]) == "\n".join([
@@ -413,8 +414,11 @@ def test_findings_for_night_received_count_receipts_and_describe_the_schedule():
     text = onchain.finding_lines(_result(night, _calls(20), thaw_schedule={"ok": True, "thaws": thaws}),
                                  today="2026-10-01")[0]
     assert "found 3 transactions in which it received NIGHT" in text and "the other 2 receipts" in text
-    assert ("lists 3 thaws for this address, 55,409.361965 NIGHT in all: 1 skipped (2,858.868785 NIGHT), "
-            "1 confirmed (46,832.755610 NIGHT), 1 pending (5,717.737570 NIGHT).") in text
+    assert ("lists 3 thaws for this address. 1 skipped thaw was not redeemed separately: skipped NIGHT rolls "
+            "into the next thaw and is included in its amount, so it is not extra NIGHT. "
+            "Allocation: 52,550.493180 NIGHT in all: 1 confirmed (46,832.755610 NIGHT), "
+            "1 pending (5,717.737570 NIGHT).") in text
+    assert "Nothing is left to redeem" not in text  # the pending thaw isn't redeemed yet
     assert "The next thaw date is 2026-11-16 (5,717.737570 NIGHT, pending)." in text
     later = onchain.finding_lines(_result({**night, "receipts": 1}, _calls(7),
                                           thaw_schedule={"ok": True, "thaws": [], "none_found": True}),
@@ -428,3 +432,41 @@ def test_findings_when_the_check_failed():
               "checked_at": "2026-12-11 09:00 UTC"}
     assert onchain.finding_lines(failed)[0].startswith("What this shows: the NIGHT check didn't complete")
     assert onchain.summary_section([failed]) == onchain.section([failed]) + "\n" + onchain.finding_lines(failed)[0]
+
+
+# Ticket 9670: three skipped thaws rolled into the fourth, which paid the whole allocation in one transaction.
+# The API reports each skipped thaw's NIGHT again in the next thaw's amount (1x, 2x, 3x, 4x of 22,942 NIGHT).
+THAWS_9670 = [{"date": "2026-02-26", "amount": "22,942.156802 NIGHT", "status": "skipped", "tx": None},
+              {"date": "2026-05-27", "amount": "45,884.313604 NIGHT", "status": "skipped", "tx": None},
+              {"date": "2026-08-25", "amount": "68,826.470406 NIGHT", "status": "skipped", "tx": None},
+              {"date": "2026-11-23", "amount": "91,768.627209 NIGHT", "status": "confirmed", "tx": TX}]
+
+
+def test_skipped_thaws_are_not_added_again_and_a_fully_redeemed_schedule_says_so():
+    night = {"received": True, "date": "2026-11-29 19:04 UTC", "amount": "91,768.627209 NIGHT", "tx": TX,
+             "receipts": 1}
+    result = _result(night, _calls(1), thaw_schedule={"ok": True, "thaws": THAWS_9670})
+    text = onchain.finding_lines(result, today="2026-12-27")[0]
+    assert "229,421" not in text and "137,652" not in text  # never the skipped amounts added up
+    assert "3 skipped thaws were not redeemed separately" in text
+    assert "Allocation: 91,768.627209 NIGHT in all: 1 confirmed (91,768.627209 NIGHT)." in text
+    assert "Nothing is left to redeem: every thaw was redeemed or rolled into a redeemed thaw." in text
+    lines = onchain.thaw_lines(result)
+    assert lines[1] == ("- 2026-02-26: 22,942.156802 NIGHT, skipped (not redeemed separately: rolled into the "
+                        "2026-05-27 thaw, whose amount includes it)")
+    assert lines[3].startswith("- 2026-08-25: 68,826.470406 NIGHT, skipped (not redeemed separately: rolled into "
+                               "the 2026-11-23 thaw")
+    assert lines[4] == f"- 2026-11-23: 91,768.627209 NIGHT, confirmed (tx {TX}, the latest NIGHT receipt)"
+    given = onchain.draft_context([result], today="2026-12-27")[0]["redemption_summary"]  # what the models see
+    assert "Allocation: 91,768.627209 NIGHT" in given and "Nothing is left to redeem" in given
+
+
+def test_a_last_skipped_thaw_still_counts():
+    thaws = [{"date": "2026-08-25", "amount": "10.000000 NIGHT", "status": "confirmed", "tx": TX},
+             {"date": "2026-11-23", "amount": "10.000000 NIGHT", "status": "skipped", "tx": None}]
+    result = _result({"received": True, "date": "2026-08-30 10:00 UTC", "amount": "10.000000 NIGHT", "tx": TX,
+                      "receipts": 1}, _calls(1), thaw_schedule={"ok": True, "thaws": thaws})
+    text = onchain.finding_lines(result, today="2026-12-27")[0]
+    assert "lists 2 thaws for this address, 20.000000 NIGHT in all" in text
+    assert "Nothing is left to redeem" not in text
+    assert onchain.thaw_lines(result)[2].endswith("skipped (no later thaw listed)")

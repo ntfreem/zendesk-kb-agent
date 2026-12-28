@@ -416,6 +416,27 @@ def source_lines(result: dict) -> list[str]:
     return [text]
 
 
+# A skipped thaw isn't redeemed on its own: its NIGHT rolls into the next thaw, and the redemption API
+# reports that next thaw's amount with the skipped NIGHT included (ticket 9670: 22,942 / 45,884 / 68,826 /
+# 91,768 NIGHT, the last one confirmed and received in full). So skipped amounts must never be added to
+# the others: that counts the same NIGHT again and makes a fully redeemed allocation look unclaimed.
+REDEEMED_STATUSES = ("confirmed", "redeemed")
+
+
+def _rolled_into(thaws: list[dict]) -> dict[int, dict | None]:
+    """For each skipped thaw (by index), the next thaw in the schedule, which its NIGHT rolled into
+    (None when it is the last thaw listed)."""
+    return {i: (thaws[i + 1] if i + 1 < len(thaws) else None)
+            for i, t in enumerate(thaws) if t["status"] == "skipped"}
+
+
+def _counted(thaws: list[dict]) -> list[dict]:
+    """The thaws whose amounts add up to the allocation: every thaw except a skipped one that has a later
+    thaw (its NIGHT is already in that thaw's amount)."""
+    rolled = _rolled_into(thaws)
+    return [t for i, t in enumerate(thaws) if not (i in rolled and rolled[i] is not None)]
+
+
 def thaw_lines(result: dict) -> list[str]:
     """The redemption schedule shown under the NIGHT line (checked for every address, whatever its history)."""
     schedule = result.get("thaw_schedule")
@@ -428,9 +449,14 @@ def thaw_lines(result: dict) -> list[str]:
     if not schedule["thaws"]:
         return ["Redemption schedule (Midnight redemption API): no thaws listed."]
     latest = (result.get("night") or {}).get("tx")
+    thaws = schedule["thaws"]
+    rolled = _rolled_into(thaws)
     lines = ["Redemption schedule (Midnight redemption API):"]
-    for t in schedule["thaws"]:
+    for i, t in enumerate(thaws):
         line = f"- {t['date']}: {t['amount']}, {t['status']}"
+        if i in rolled:
+            line += (f" (not redeemed separately: rolled into the {rolled[i]['date']} thaw, whose amount "
+                     "includes it)" if rolled[i] else " (no later thaw listed)")
         if t["tx"]:
             line += f" (tx {t['tx']}{', the latest NIGHT receipt' if t['tx'] == latest else ''})"
         lines.append(line)
@@ -530,13 +556,25 @@ def schedule_description(result: dict, today: str) -> str:
     if schedule.get("none_found") or not schedule["thaws"]:
         return " The Midnight redemption API has no thaws registered for this address."
     thaws = schedule["thaws"]
+    counted = _counted(thaws)
     by_status: dict[str, list[dict]] = {}
-    for t in thaws:
+    for t in counted:
         by_status.setdefault(t["status"], []).append(t)
     parts = [f"{len(ts)} {status} ({night_amount(sum(_units(t['amount']) for t in ts))})"
              for status, ts in by_status.items()]
-    text = (f" The Midnight redemption API lists {_plural(len(thaws), 'thaw')} for this address, "
-            f"{night_amount(sum(_units(t['amount']) for t in thaws))} in all: {', '.join(parts)}.")
+    total = night_amount(sum(_units(t["amount"]) for t in counted))
+    rolled = len(thaws) - len(counted)
+    if not rolled:
+        text = (f" The Midnight redemption API lists {_plural(len(thaws), 'thaw')} for this address, "
+                f"{total} in all: {', '.join(parts)}.")
+    else:
+        text = (f" The Midnight redemption API lists {_plural(len(thaws), 'thaw')} for this address. "
+                f"{_plural(rolled, 'skipped thaw')} {'was' if rolled == 1 else 'were'} not redeemed separately: "
+                "skipped NIGHT rolls into the next thaw and is included in its amount, so it is not extra NIGHT. "
+                f"Allocation: {total} in all: {', '.join(parts)}.")
+    if counted and all(t["status"] in REDEEMED_STATUSES for t in counted):
+        text += (" Nothing is left to redeem: every thaw was redeemed"
+                 f"{' or rolled into a redeemed thaw' if rolled else ''}.")
     upcoming = [t for t in thaws if t["date"] > today]
     if upcoming:
         text += f" The next thaw date is {upcoming[0]['date']} ({upcoming[0]['amount']}, {upcoming[0]['status']})."
@@ -586,7 +624,17 @@ def summary_section(results: list[dict], today: str | None = None) -> str:
                        for r in results)
 
 
-def draft_context(results: list[dict]) -> list[dict]:
+def redemption_summary(result: dict, today: str | None = None) -> str:
+    """The schedule worked out in code (allocation, what's redeemed, whether anything is left), for the models:
+    they must not do this arithmetic themselves (skipped thaws are already inside the next thaw's amount)."""
+    schedule = result.get("thaw_schedule") or {}
+    if not schedule.get("ok") or not schedule.get("thaws"):
+        return ""
+    return schedule_description(result, today or datetime.now(timezone.utc).strftime("%Y-%m-%d")).strip()
+
+
+def draft_context(results: list[dict], today: str | None = None) -> list[dict]:
     return [{"address": r["address"], "checked_at": r["checked_at"], "night": night_line(r),
              **({"redemption_schedule": thaw_lines(r)} if r.get("thaw_schedule") else {}),
+             **({"redemption_summary": s} if (s := redemption_summary(r, today)) else {}),
              **({"latest_receipt_source": source_lines(r)} if r.get("receipt_source") else {})} for r in results]
