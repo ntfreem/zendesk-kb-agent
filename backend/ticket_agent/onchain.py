@@ -340,12 +340,16 @@ async def night_check(url: str, address: str, client: httpx.AsyncClient) -> tupl
             receipts.append({**t, "raw": received})
     if error:
         return None, error, calls, details
+    complete = len(txs) < TX_WINDOW  # fewer than the window: every transaction the address has was read
     if not receipts:
-        return {"received": False}, None, calls, details
+        return {"received": False, "complete": complete}, None, calls, details
     latest = max(receipts, key=lambda r: r["block_time"])  # the first of equals: the list is newest first
     when = datetime.fromtimestamp(latest["block_time"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    every = [{"tx": r["tx"], "raw": r["raw"],
+              "date": datetime.fromtimestamp(r["block_time"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
+             for r in receipts]
     return ({"received": True, "date": when, "amount": night_amount(latest["raw"]), "tx": latest["tx"],
-             "receipts": len(receipts)}, None, calls, details)
+             "receipts": len(receipts), "all_receipts": every, "complete": complete}, None, calls, details)
 
 
 def source_from(data, address: str, tx: str) -> dict:
@@ -437,6 +441,74 @@ def _counted(thaws: list[dict]) -> list[dict]:
     return [t for i, t in enumerate(thaws) if not (i in rolled and rolled[i] is not None)]
 
 
+def redemption_payouts(night: dict, details: dict, address: str) -> list[dict]:
+    """The NIGHT receipts paid from script addresses only (what a redemption payout looks like), from the
+    transactions already fetched: [{tx, raw, date}]."""
+    out = []
+    for r in night.get("all_receipts") or []:
+        parsed = parse_source(details.get(r["tx"]), address, r["tx"]) if details.get(r["tx"]) is not None else None
+        kinds = {s["kind"] for s in (parsed or {}).get("senders", []) if s["kind"] != "self"}
+        if kinds == {"script"}:
+            out.append(r)
+    return out
+
+
+def paid_skipped(result: dict) -> dict[int, dict]:
+    """Skipped thaws (by index) that a redemption payout the schedule doesn't list matches exactly (same amount,
+    on or after the thaw's date): the portal says skipped, but the chain shows it was redeemed (ticket 9665)."""
+    thaws = (result.get("thaw_schedule") or {}).get("thaws") or []
+    listed = {t["tx"] for t in thaws if t["tx"]}
+    free = [p for p in result.get("payouts") or [] if p["tx"] not in listed]
+    out: dict[int, dict] = {}
+    for i, t in enumerate(thaws):
+        if t["status"] != "skipped":
+            continue
+        match = next((p for p in free if p["raw"] == _units(t["amount"]) and p["date"][:10] >= t["date"]), None)
+        if match:
+            out[i] = match
+            free.remove(match)
+    return out
+
+
+def redeemable_check(result: dict) -> dict | None:
+    """Known portal issue: the portal can show a thaw as redeemable that has in fact been redeemed already, so
+    a manual redemption fails. When a thaw is redeemable, compare the redemption payouts on chain with the
+    schedule. {"state": "already_redeemed" | "not_paid_out", "text"}; None when no thaw is redeemable or the
+    NIGHT check didn't complete."""
+    schedule = result.get("thaw_schedule") or {}
+    night = result.get("night")
+    if not schedule.get("ok") or not schedule.get("thaws") or not result.get("ok") or not night:
+        return None
+    counted = _counted(schedule["thaws"])
+    redeemable = [t for t in counted if t["status"] == "redeemable"]
+    if not redeemable:
+        return None
+    due = sum(_units(t["amount"]) for t in redeemable)
+    allocation = sum(_units(t["amount"]) for t in counted)
+    payouts = result.get("payouts") or []
+    paid = sum(p["raw"] for p in payouts)
+    listed = {t["tx"] for t in schedule["thaws"] if t["tx"]}
+    unlisted = [p for p in payouts if p["tx"] not in listed]
+    head = (f"Redeemable thaw check (on chain): the portal shows {night_amount(due)} as redeemable "
+            f"({', '.join(t['date'] for t in redeemable)}).")
+    if paid and (paid >= allocation or sum(p["raw"] for p in unlisted) >= due):
+        txs = "; ".join(f"{night_amount(p['raw'])} on {p['date']} (tx {p['tx']})" for p in unlisted)
+        return {"state": "already_redeemed", "text": (
+            f"{head} But this address has already received {night_amount(paid)} in "
+            f"{_plural(len(payouts), 'redemption payout')} (NIGHT from a script address)"
+            f"{(', including ' + _plural(len(unlisted), 'payout') + ' the schedule does not list: ' + txs) if unlisted else ''}"
+            ". That covers "
+            f"{'the whole allocation of ' + night_amount(allocation) if paid >= allocation else 'the redeemable amount'}"
+            ", so it has already been redeemed. This is the known portal issue where the portal still shows an "
+            "allocation that has already been redeemed: the NIGHT is already at this address, and a manual "
+            "redemption will fail and isn't needed.")}
+    window = ("all of its transactions" if night.get("complete")
+              else f"its {TX_WINDOW} most recent transactions (older ones weren't read)")
+    return {"state": "not_paid_out", "text": (
+        f"{head} No redemption payout on chain covers it: redemption payouts received in {window}: "
+        f"{night_amount(paid)}. The redeemable thaw has not been paid out, so the manual redemption steps apply.")}
+
+
 def thaw_lines(result: dict) -> list[str]:
     """The redemption schedule shown under the NIGHT line (checked for every address, whatever its history)."""
     schedule = result.get("thaw_schedule")
@@ -451,15 +523,21 @@ def thaw_lines(result: dict) -> list[str]:
     latest = (result.get("night") or {}).get("tx")
     thaws = schedule["thaws"]
     rolled = _rolled_into(thaws)
+    paid = paid_skipped(result)
     lines = ["Redemption schedule (Midnight redemption API):"]
     for i, t in enumerate(thaws):
         line = f"- {t['date']}: {t['amount']}, {t['status']}"
-        if i in rolled:
+        if i in paid:
+            line += (f" (but the chain shows it redeemed: a redemption payout of the same amount on "
+                     f"{paid[i]['date']}, tx {paid[i]['tx']}, which the schedule doesn't list)")
+        elif i in rolled:
             line += (f" (not redeemed separately: rolled into the {rolled[i]['date']} thaw, whose amount "
                      "includes it)" if rolled[i] else " (no later thaw listed)")
         if t["tx"]:
             line += f" (tx {t['tx']}{', the latest NIGHT receipt' if t['tx'] == latest else ''})"
         lines.append(line)
+    if check := redeemable_check(result):
+        lines.append(check["text"])
     return lines
 
 
@@ -480,6 +558,7 @@ async def lookup(url: str, address: str, client: httpx.AsyncClient, thaw_url: st
         result["ok"] = error is None
         if result["ok"] and night["received"]:
             result["receipt_source"] = source_from(details.get(night["tx"]), address, night["tx"])
+            result["payouts"] = redemption_payouts(night, details, address)
     except _CallFailed as e:
         result["error"] = str(e)
     except httpx.TimeoutException:
@@ -563,8 +642,8 @@ def schedule_description(result: dict, today: str) -> str:
     parts = [f"{len(ts)} {status} ({night_amount(sum(_units(t['amount']) for t in ts))})"
              for status, ts in by_status.items()]
     total = night_amount(sum(_units(t["amount"]) for t in counted))
-    rolled = len(thaws) - len(counted)
-    if not rolled:
+    rolled = len(thaws) - len(counted) - len(paid_skipped(result))  # skipped thaws the chain shows paid aren't rolled
+    if rolled <= 0:
         text = (f" The Midnight redemption API lists {_plural(len(thaws), 'thaw')} for this address, "
                 f"{total} in all: {', '.join(parts)}.")
     else:
@@ -630,7 +709,10 @@ def redemption_summary(result: dict, today: str | None = None) -> str:
     schedule = result.get("thaw_schedule") or {}
     if not schedule.get("ok") or not schedule.get("thaws"):
         return ""
-    return schedule_description(result, today or datetime.now(timezone.utc).strftime("%Y-%m-%d")).strip()
+    text = schedule_description(result, today or datetime.now(timezone.utc).strftime("%Y-%m-%d")).strip()
+    if check := redeemable_check(result):
+        text += f" {check['text']}"
+    return text
 
 
 def draft_context(results: list[dict], today: str | None = None) -> list[dict]:

@@ -83,8 +83,10 @@ def _lookup(thaw_url="", **kw):
 def test_night_receipts_are_read_in_code_and_the_latest_picked():
     result, seen = _lookup()
     assert result["ok"] and result["error"] is None
-    assert result["night"] == {"received": True, "date": "2026-08-24 18:57 UTC", "amount": "46,832.755610 NIGHT",
-                               "tx": TX, "receipts": 3}
+    night = dict(result["night"])
+    assert len(night.pop("all_receipts")) == 3 and night.pop("complete") is True  # 4 transactions read: all of them
+    assert night == {"received": True, "date": "2026-08-24 18:57 UTC", "amount": "46,832.755610 NIGHT",
+                     "tx": TX, "receipts": 3}
     assert onchain.night_line(result) == LINE
     # The list first (newest first, 20), then every transaction's UTxOs; no chat call anywhere.
     assert seen[0] == (onchain.ADDRESS_TXS_TOOL, {"address": ADDR, "order": "desc", "count": 20})
@@ -104,7 +106,7 @@ def test_amounts_add_up_per_transaction_and_only_outputs_to_the_address_count():
 
 def test_no_night_received():
     result, _ = _lookup(kind=NONE)
-    assert result["ok"] and result["night"] == {"received": False}
+    assert result["ok"] and result["night"] == {"received": False, "complete": True}
     assert onchain.night_line(result) == "No NIGHT received (in its last 20 transactions)"
     assert onchain.section([result]) == (f"On-chain check (GridScan agent, live at {result['checked_at']}) for "
                                          f"{ADDR}: No NIGHT received (in its last 20 transactions).")
@@ -470,3 +472,84 @@ def test_a_last_skipped_thaw_still_counts():
     assert "lists 2 thaws for this address, 20.000000 NIGHT in all" in text
     assert "Nothing is left to redeem" not in text
     assert onchain.thaw_lines(result)[2].endswith("skipped (no later thaw listed)")
+
+
+# Known portal issue: a thaw shown as redeemable that was already redeemed (the manual redemption then fails).
+def _redeemable(thaws, payouts, complete=True):
+    night = {"received": True, "date": "2026-11-29 19:04 UTC", "amount": "10.000000 NIGHT", "tx": TX,
+             "receipts": len(payouts), "complete": complete}
+    return _result(night, _calls(5), thaw_schedule={"ok": True, "thaws": thaws}, payouts=payouts)
+
+
+def _pay(tx, units, date="2026-11-29 19:04 UTC"):
+    return {"tx": tx, "raw": units, "date": date}
+
+
+def test_a_redeemable_thaw_already_paid_out_is_the_known_portal_issue():
+    thaws = [{"date": "2026-08-25", "amount": "10.000000 NIGHT", "status": "confirmed", "tx": TX},
+             {"date": "2026-11-23", "amount": "10.000000 NIGHT", "status": "redeemable", "tx": None}]
+    check = onchain.redeemable_check(_redeemable(thaws, [_pay(TX, 10**7), _pay(MID_TX, 10**7)]))
+    assert check["state"] == "already_redeemed"
+    assert "the portal shows 10.000000 NIGHT as redeemable (2026-11-23)" in check["text"]
+    assert f"10.000000 NIGHT on 2026-11-29 19:04 UTC (tx {MID_TX})" in check["text"]  # the payout the schedule lacks
+    assert "the whole allocation of 20.000000 NIGHT" in check["text"] and "known portal issue" in check["text"]
+    assert "manual redemption will fail and isn't needed" in check["text"]
+    lines = onchain.thaw_lines(_redeemable(thaws, [_pay(TX, 10**7), _pay(MID_TX, 10**7)]))
+    assert lines[-1] == check["text"]
+    summary = onchain.draft_context([_redeemable(thaws, [_pay(TX, 10**7), _pay(MID_TX, 10**7)])])[0]["redemption_summary"]
+    assert "Redeemable thaw check" in summary  # the models see it too
+
+
+def test_an_unlisted_payout_covering_the_redeemable_thaw_counts_even_with_more_to_come():
+    thaws = [{"date": "2026-05-27", "amount": "10.000000 NIGHT", "status": "confirmed", "tx": TX},
+             {"date": "2026-08-25", "amount": "10.000000 NIGHT", "status": "redeemable", "tx": None},
+             {"date": "2027-02-21", "amount": "10.000000 NIGHT", "status": "upcoming", "tx": None}]
+    check = onchain.redeemable_check(_redeemable(thaws, [_pay(TX, 10**7), _pay(MID_TX, 10**7)]))
+    assert check["state"] == "already_redeemed" and "covers the redeemable amount" in check["text"]
+
+
+def test_a_redeemable_thaw_not_paid_out_gets_the_manual_steps():
+    thaws = [{"date": "2026-08-25", "amount": "10.000000 NIGHT", "status": "confirmed", "tx": TX},
+             {"date": "2026-11-23", "amount": "10.000000 NIGHT", "status": "redeemable", "tx": None}]
+    check = onchain.redeemable_check(_redeemable(thaws, [_pay(TX, 10**7)]))
+    assert check["state"] == "not_paid_out"
+    assert "received in all of its transactions: 10.000000 NIGHT" in check["text"]
+    assert "the manual redemption steps apply" in check["text"]
+    partial = onchain.redeemable_check(_redeemable(thaws, [_pay(TX, 10**7)], complete=False))
+    assert "its 20 most recent transactions (older ones weren't read)" in partial["text"]
+    nothing = onchain.redeemable_check(_redeemable(thaws, []))
+    assert nothing["state"] == "not_paid_out" and "0.000000 NIGHT" in nothing["text"]
+
+
+def test_no_redeemable_thaw_no_check():
+    thaws = [{"date": "2026-11-23", "amount": "10.000000 NIGHT", "status": "confirmed", "tx": TX}]
+    assert onchain.redeemable_check(_redeemable(thaws, [_pay(TX, 10**7)])) is None
+    assert onchain.redeemable_check(_result({"received": False}, _calls(3))) is None
+
+
+def test_only_script_paid_receipts_are_redemption_payouts():
+    night = {"all_receipts": [_pay(TX, 46832755610), _pay(MID_TX, 5)]}
+    details = {TX: PAYOUT,
+               MID_TX: {"hash": MID_TX, "inputs": [_utxo(ADDR3, 5)], "outputs": [_utxo(ADDR, 5)]}}
+    assert [p["tx"] for p in onchain.redemption_payouts(night, details, ADDR)] == [TX]
+
+
+def test_a_skipped_thaw_that_a_payout_matches_is_shown_as_redeemed():
+    # Ticket 9665: the portal says 2026-06-21 was skipped, but exactly that amount arrived on 2026-06-29.
+    thaws = [{"date": "2026-03-23", "amount": "2,229.157256 NIGHT", "status": "confirmed", "tx": TX},
+             {"date": "2026-06-21", "amount": "2,229.157256 NIGHT", "status": "skipped", "tx": None},
+             {"date": "2026-09-19", "amount": "4,458.314515 NIGHT", "status": "redeemable", "tx": None}]
+    result = _redeemable(thaws, [_pay(TX, 2229157256), _pay(MID_TX, 2229157256, "2026-06-29 23:53 UTC"),
+                                 _pay(OLD_TX, 2229157259, "2026-09-19 00:00 UTC")])
+    lines = onchain.thaw_lines(result)
+    assert lines[2] == ("- 2026-06-21: 2,229.157256 NIGHT, skipped (but the chain shows it redeemed: a redemption payout "
+                        f"of the same amount on 2026-06-29 23:53 UTC, tx {MID_TX}, which the schedule doesn't list)")
+    check = onchain.redeemable_check(result)
+    assert check["state"] == "already_redeemed"
+    assert "already received 6,687.471771 NIGHT in 3 redemption payouts" in check["text"]
+    assert "including 2 payouts the schedule does not list" in check["text"]
+    described = onchain.schedule_description(result, "2026-12-28")
+    assert "not redeemed separately" not in described  # the chain shows that skipped thaw paid, not rolled over
+    assert "lists 3 thaws for this address, 6,687.471771 NIGHT in all" in described
+    earlier = _redeemable(thaws, [_pay(MID_TX, 2229157256, "2026-06-01 10:00 UTC")])  # before the thaw: no match
+    assert onchain.paid_skipped(earlier) == {}
