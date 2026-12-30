@@ -55,7 +55,6 @@ ticket + comments ──► read in order (chunked if long) ──► one accoun
 | `backend/Dockerfile`, `docker-compose.yml` | Optional container setup. The agent runs fine without Docker. |
 | `frontend/` | An optional React test page with three views: Operator (run a ticket or query against the KB and see the debug output), Knowledge Base (browse and search entries) and Run history. |
 | `memory/` | The product requirements and decision log the agent was built from. |
-| `mobile/` | An unused Expo starter. It isn't part of the agent. |
 
 ## Main modules
 
