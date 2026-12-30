@@ -43,11 +43,14 @@ class RunStore:
                 error, json.dumps(safe_request, default=str),
                 json.dumps(result, default=str) if result else None)
 
-    async def list(self, limit: int = 50) -> list[dict]:
+    async def list(self, limit: int = 50, instance_ids: list[str] | None = None) -> list[dict]:
+        """Newest runs first; only those of instance_ids when given (a workspace key), all of them for None."""
+        where = "" if instance_ids is None else "WHERE instance_id = ANY($2::text[]) "
+        args = (limit,) if instance_ids is None else (limit, list(instance_ids))
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 f"SELECT id, created_at, instance_id, ticket_id, subject, model, solution_status, duration_ms, "
-                f"error FROM {self.table} ORDER BY created_at DESC LIMIT $1", limit)
+                f"error FROM {self.table} {where}ORDER BY created_at DESC LIMIT $1", *args)
         return [{**dict(r), "created_at": r["created_at"].isoformat()} for r in rows]
 
     async def get(self, run_id: str) -> dict | None:

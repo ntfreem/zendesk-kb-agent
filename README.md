@@ -49,7 +49,7 @@ ticket + comments ──► read in order (chunked if long) ──► one accoun
 | Path | What it is |
 | --- | --- |
 | `backend/ticket_agent/` | The agent as a pip-installable Python package. It has an HTTP API (FastAPI) and a CLI (`python -m ticket_agent serve \| analyze \| seed-demo`). |
-| `backend/ticket_agent/README.md` | Reference for the package: request and response fields, warning codes, the access key, and the error codes. |
+| `backend/ticket_agent/README.md` | Reference for the package: request and response fields, warning codes, the keys, and the error codes. |
 | `backend/server.py` | A thin `uvicorn server:app` entry point around the same app. |
 | `backend/tests/` | Tests: offline pipeline, ID guard, addresses, on-chain parsing, and the API. |
 | `backend/Dockerfile`, `docker-compose.yml` | Optional container setup. The agent runs fine without Docker. |
@@ -67,7 +67,7 @@ ticket + comments ──► read in order (chunked if long) ──► one accoun
 | `llm.py` | Claude calls through the official `anthropic` SDK. |
 | `guard.py` | Stops the draft asking for IDs the customer already supplied. |
 | `addresses.py`, `onchain.py` | Address checks and the optional GridScan NIGHT-receipt lookup. |
-| `api.py`, `auth.py` | HTTP API, access key, rate limit on failed attempts, and CORS. |
+| `api.py`, `auth.py` | HTTP API, workspace keys (BridgeBot's `kb_api_keys`) and the operator key, rate limit on failed attempts, and CORS. |
 | `store.py` | The `ticket_agent_runs` log table. |
 
 ## Requirements

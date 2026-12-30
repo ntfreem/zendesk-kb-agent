@@ -52,11 +52,14 @@ def main() -> None:
         import uvicorn
         from .api import create_app
         from .auth import parse_origins, validate_access_key
-        _ask("TICKET_AGENT_ACCESS_KEY", "Access key callers must send (X-Access-Key; empty = generate one): ",
-             secret=True)
-        if not os.environ.get("TICKET_AGENT_ACCESS_KEY") and sys.stdin.isatty():
+        # BridgeBot calls with each workspace's own key (kb_api_keys); the operator key is for the test page.
+        _ask("TICKET_AGENT_ACCESS_KEY", "Operator key for the test page (X-Access-Key; empty = generate one, "
+             "'-' = none, workspace keys only): ", secret=True)
+        if os.environ.get("TICKET_AGENT_ACCESS_KEY") == "-":
+            os.environ["TICKET_AGENT_ACCESS_KEY"] = ""
+        elif not os.environ.get("TICKET_AGENT_ACCESS_KEY") and sys.stdin.isatty():
             os.environ["TICKET_AGENT_ACCESS_KEY"] = secrets.token_urlsafe(32)
-            print("Generated access key (shown once, give it to BridgeBot and the test page operators):\n  "
+            print("Generated operator key (shown once, for the test page operators):\n  "
                   + os.environ["TICKET_AGENT_ACCESS_KEY"])
         _ask("CORS_ORIGINS", "Sites allowed to call the agent, comma-separated "
              "(e.g. https://bridgebot.example.com,http://localhost:3000): ", secret=False)

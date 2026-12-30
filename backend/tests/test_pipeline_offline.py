@@ -46,7 +46,8 @@ async def main():
     print("id_check", result["solution"]["id_check"], [x["kind"] for x in check["supplied_identifiers"]])
     assert check["retried"] and check["passed"] and "share the transaction ID" not in result["solution"]["draft"]
     print("warnings", [w["code"] for w in result["warnings"]])
-    assert {"bm25_fallback", "sample_data"} <= {w["code"] for w in result["warnings"]}
+    fallback = {"bm25_fallback"} if agent.kb.bm25_mode == "fulltext" else set()  # plain Postgres only
+    assert {"sample_data"} | fallback <= {w["code"] for w in result["warnings"]}
     assert result["provenance"]["llm"]["stand_in"] is False
     dry = await agent.analyze({"instance_id": "demo", "ticket": sample["ticket"], "api_key": "fake", "dry_run": True})
     assert dry["saved"] is False and await agent.runs.get(dry["run_id"]) is None

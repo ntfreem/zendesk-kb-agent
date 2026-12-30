@@ -2,12 +2,14 @@
 import os
 import subprocess
 import uuid
+from urllib.parse import urlparse
 
 import pytest
 import requests
 
 BASE_URL = os.environ.get("REACT_APP_BACKEND_URL").rstrip("/")
-DB = "postgresql://postgres@localhost:5432/bridgebot_kb"
+DB = os.environ["DATABASE_URL"]
+DB_URL = urlparse(DB)
 CREATED_RUN_IDS: list[str] = []
 
 
@@ -25,6 +27,12 @@ def codes(d):
     return [w["code"] for w in d["warnings"]]
 
 
+def fallback(s) -> set:
+    """bm25_fallback is warned only without pg_search (plain Postgres); on ParadeDB there is no fallback."""
+    mode = s.get(f"{BASE_URL}/api/health").json()["bm25_mode"]
+    return {"bm25_fallback"} if mode == "fulltext" else set()
+
+
 def run_ids(s):
     return {r["run_id"] if "run_id" in r else r.get("id") for r in s.get(f"{BASE_URL}/api/runs?limit=200").json()["runs"]}
 
@@ -32,17 +40,19 @@ def run_ids(s):
 # Health warnings
 def test_health_demo_warnings(s):
     d = s.get(f"{BASE_URL}/api/health", params={"instance_id": "demo"}).json()
-    assert {"bm25_fallback", "sample_data", "no_env_api_key"} <= set(codes(d))
+    assert {"sample_data", "no_env_api_key"} | fallback(s) <= set(codes(d))
+    assert ("bm25_fallback" in codes(d)) == bool(fallback(s))
     assert "empty_kb" not in codes(d)
     assert all(w["message"] for w in d["warnings"])
     info = d["database_info"]
-    assert info["host"] == "localhost" and info["database"] == "bridgebot_kb" and info["bm25_mode"] == "fulltext"
+    assert info["host"] == DB_URL.hostname and info["database"] == DB_URL.path.lstrip("/")
+    assert info["bm25_mode"] == d["bm25_mode"]
 
 
 def test_health_no_instance(s):
     c = codes(s.get(f"{BASE_URL}/api/health").json())
     assert "sample_data" not in c and "empty_kb" not in c
-    assert "bm25_fallback" in c
+    assert ("bm25_fallback" in c) == bool(fallback(s))
 
 
 def test_health_nonexistent_instance(s):
@@ -57,8 +67,8 @@ def test_health_whitespace_instance(s):
 
 def test_kb_search_warnings_and_database(s):
     d = s.post(f"{BASE_URL}/api/kb/search", json={"instance_id": "demo", "query": "kraken not received"}).json()
-    assert {"bm25_fallback", "sample_data"} <= set(codes(d))
-    assert d["database"]["host"] == "localhost" and d["database"]["database"] == "bridgebot_kb"
+    assert {"sample_data"} | fallback(s) <= set(codes(d))
+    assert d["database"]["host"] == DB_URL.hostname and d["database"]["database"] == DB_URL.path.lstrip("/")
     d2 = s.post(f"{BASE_URL}/api/kb/search", json={"instance_id": "nothing", "query": "kraken"}).json()
     assert "empty_kb" in codes(d2)
 

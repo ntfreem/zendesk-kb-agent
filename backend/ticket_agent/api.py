@@ -1,15 +1,19 @@
-"""HTTP API for calling apps (BridgeBot) and the operator test UI. Every /api route needs the access key."""
+"""HTTP API for calling apps (BridgeBot) and the operator test UI.
+
+Every /api route needs a key: a workspace key from BridgeBot (its own workspaces only) or the operator key
+(every workspace). See auth.py."""
 import asyncio
 import logging
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
+import asyncpg
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.cors import CORSMiddleware
 
 from .agent import TicketAnalysisAgent
-from .auth import AccessGuard, parse_origins
+from .auth import KEY_SQL, AccessGuard, KeysUnavailable, Principal, parse_origins
 from .config import AgentConfig
 from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KB_EMBED_MODEL
 from .llm import LLMError
@@ -74,9 +78,34 @@ class SearchRequest(BaseModel):
 
 def create_app(config: AgentConfig | None = None) -> FastAPI:
     config = config or AgentConfig.from_env()
-    guard = AccessGuard(config.access_key)  # fails fast without a strong access key
-    origins = parse_origins(config.cors_origins)
     agent_holder: dict = {}
+
+    async def lookup_key(key_id: str):
+        """A workspace key's kb_api_keys row (read on every request, so revoked keys stop at once)."""
+        a = agent_holder.get("agent")
+        if a is None:
+            raise KeysUnavailable("starting")
+        if a.kb.pool is None:
+            await connect()
+        if a.kb.pool is None:
+            raise KeysUnavailable("database not connected")
+        try:
+            async with a.kb.pool.acquire(timeout=10) as conn:
+                row = await conn.fetchrow(KEY_SQL, key_id)
+        except (asyncpg.UndefinedTableError, asyncpg.InsufficientPrivilegeError) as e:
+            guard.keys_error = type(e).__name__  # only the operator key works; /health says why
+            return None
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError) as e:
+            logger.warning(f"Workspace key lookup failed: {type(e).__name__}")
+            raise KeysUnavailable(type(e).__name__) from e
+        guard.keys_error = None
+        return row
+
+    # Fails fast on a weak operator key; with none set, only workspace keys work.
+    guard = AccessGuard(config.access_key, lookup=lookup_key)
+    if not config.access_key:
+        logger.info("No TICKET_AGENT_ACCESS_KEY: only workspace keys (kb_api_keys, scope ticket.analyze) are accepted")
+    origins = parse_origins(config.cors_origins)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -109,7 +138,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         return a
 
     @router.get("/health")
-    async def health(instance_id: str = Query("", max_length=200)):
+    async def health(instance_id: str = Query("", max_length=200), who: Principal = Depends(guard)):
+        if instance_id.strip():
+            who.check(instance_id.strip())
         a = agent_holder["agent"]
         if agent_holder.get("db_error"):
             await connect()
@@ -123,7 +154,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         if not a.config.anthropic_api_key:
             warnings.append({"code": "no_env_api_key", "message": "ANTHROPIC_API_KEY is not set on the server; "
                              "requests must pass api_key."})
-        return {"ok": connected, "database": {"connected": connected, "error": agent_holder.get("db_error")
+        keys = await workspace_keys_status(a) if connected else {"readable": False, "error": "database not connected"}
+        return {"ok": connected, "workspace_keys": keys, "operator_key_configured": bool(config.access_key),
+                "database": {"connected": connected, "error": agent_holder.get("db_error")
                                               or a.kb.error},
                 "bm25_mode": a.kb.bm25_mode, "bm25_error": a.kb.bm25_runtime_error or a.kb.bm25_error,
                 "vector_search": a.kb.vector_status["ok"], "vector": a.kb.vector_status,
@@ -138,8 +171,22 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                 "groups": [{"key": g, "label": GROUP_LABELS[g], "priority": i}
                            for i, g in enumerate(KB_DRAFT_GROUPS, 1)]}
 
+    async def workspace_keys_status(a) -> dict:
+        """Whether workspace keys can be read: BridgeBot's kb_api_keys table and SELECT on it."""
+        try:
+            async with a.kb.pool.acquire(timeout=10) as conn:
+                readable = await conn.fetchval(
+                    "SELECT CASE WHEN to_regclass('public.kb_api_keys') IS NULL THEN NULL "
+                    "ELSE has_table_privilege('public.kb_api_keys', 'SELECT') END")
+        except Exception as e:
+            return {"readable": False, "error": type(e).__name__}
+        if readable is None:
+            return {"readable": False, "error": "kb_api_keys table not found"}
+        return {"readable": bool(readable), "error": None if readable else "no SELECT on kb_api_keys"}
+
     @router.post("/analyze")
-    async def analyze(body: AnalyzeRequest):
+    async def analyze(body: AnalyzeRequest, who: Principal = Depends(guard)):
+        who.check(body.instance_id)
         request = body.model_dump()
         if not body.ticket and not body.query.strip():
             raise HTTPException(422, "Provide a ticket or a query")
@@ -155,31 +202,35 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             raise HTTPException(500, f"Analysis failed: {type(e).__name__}: {e}") from e
 
     @router.post("/kb/search")
-    async def kb_search(body: SearchRequest):
+    async def kb_search(body: SearchRequest, who: Principal = Depends(guard)):
+        who.check(body.instance_id)
         return await (await agent()).search(body.query, body.instance_id, body.linked_source_ids)
 
     @router.get("/kb/status")
-    async def kb_status(instance_id: str = Query(..., min_length=1)):
+    async def kb_status(instance_id: str = Query(..., min_length=1), who: Principal = Depends(guard)):
+        who.check(instance_id)
         a = await agent()
         return {"instance_id": instance_id, "counts": await a.kb.group_counts(instance_id),
-                "instances": await a.kb.instances(), "bm25_mode": a.kb.bm25_mode,
+                "instances": who.visible(await a.kb.instances()), "bm25_mode": a.kb.bm25_mode,
                 "vector_search": a.kb.vector_status["ok"]}
 
     @router.get("/kb/entries")
     async def kb_entries(instance_id: str = Query(..., min_length=1), q: str = Query("", max_length=300),
-                         group: str = Query(""), limit: int = Query(100, ge=1, le=500)):
+                         group: str = Query(""), limit: int = Query(100, ge=1, le=500),
+                         who: Principal = Depends(guard)):
+        who.check(instance_id)
         if group and group not in KB_DRAFT_GROUPS:
             raise HTTPException(422, f"group must be one of {', '.join(KB_DRAFT_GROUPS)}")
         return {"entries": await (await agent()).kb.list_entries(instance_id, q.strip(), group, limit)}
 
     @router.get("/runs")
-    async def runs(limit: int = Query(50, ge=1, le=200)):
-        return {"runs": await (await agent()).runs.list(limit)}
+    async def runs(limit: int = Query(50, ge=1, le=200), who: Principal = Depends(guard)):
+        return {"runs": await (await agent()).runs.list(limit, who.scope)}
 
     @router.get("/runs/{run_id}")
-    async def run(run_id: str):
+    async def run(run_id: str, who: Principal = Depends(guard)):
         doc = await (await agent()).runs.get(run_id)
-        if not doc:
+        if not doc or not who.allows(doc.get("instance_id") or ""):  # another workspace's run looks missing
             raise HTTPException(404, "Run not found")
         return doc
 
