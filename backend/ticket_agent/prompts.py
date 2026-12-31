@@ -81,6 +81,11 @@ conflicts and in unverified. Do not pick a side.
 dates). verified is true only if an agent states it was checked. Anything listed here must never be requested again.
 - key_facts: the facts that matter for the answer, including agent actions and corrections.
 - Internal notes are agent-only context; treat them as agent statements.
+- A "Quoted history" entry, when present, is the ticket description: the customer's first email with the earlier \
+correspondence it quotes (messages from the customer and from agents). It is background, not a comment of this \
+ticket: attribute each statement in it to the customer or the agent as the quote shows. The current issue comes \
+from this ticket's comments; the history can settle or narrow it (for example something already done). Quoting \
+doesn't make a claim verified.
 - kb_search_query: 8 to 30 keywords for searching a knowledge base for the current unresolved issue only: product \
 and feature names, asset names, error messages, the action that failed. If a detail is ambiguous include each \
 candidate (e.g. both asset names). Exclude resolved issues, greetings, names, emails and long identifiers. Empty \
@@ -124,7 +129,9 @@ State only facts the ticket contains. Do not assume, infer, guess or speculate: 
 outcomes, next steps or details the ticket doesn't state, and don't present a suggestion, claim or plan as if it \
 happened. Attribute claims to who made them (the customer says…, the agent confirmed…). When something is \
 unclear, unconfirmed or conflicting, say so plainly instead of choosing; where the account records a correction \
-or a conflict, follow the ticket's own words. Cite comment refs in brackets for key details, e.g. [c123]. Keep \
+or a conflict, follow the ticket's own words. A "Quoted history" entry is earlier correspondence quoted in the \
+ticket description: present what it shows as earlier correspondence, not as new messages in this ticket. Cite \
+comment refs in brackets for key details, e.g. [c123]. Keep \
 transaction IDs, addresses, amounts and asset names verbatim. Plain text, short paragraphs or bullets.
 Leave out these sections entirely: a status line or status section at the top (start straight with the issue), \
 anything about the customer's frustration, mood or tone, and a separate "unverified" section or list. Where an \

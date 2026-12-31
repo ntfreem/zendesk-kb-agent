@@ -187,6 +187,8 @@ _ADJACENT = re.compile(r"(c[\w-]+)\s*[\])]\s*[\[(]\s*(?=c[\w-]+\s*(?:[,;\])]|and
 
 def _ref_label(c: dict) -> str:
     """"#3, customer, 4 Dec": the comment's place in the thread (as Zendesk lists it), who wrote it and when."""
+    if c.get("history"):  # spec 063: the description's quoted email history, not a numbered comment
+        return "quoted history"
     role = str(c.get("role") or "")
     if str(c.get("author_id")) == SYSTEM_AUTHOR and role != "Customer":
         who = "chat transcript"  # posted by Zendesk's system user; it holds the customer's chat
