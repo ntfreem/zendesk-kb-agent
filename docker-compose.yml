@@ -1,4 +1,6 @@
-# Optional Docker setup. Point DATABASE_URL at your ParadeDB and set the access key + your own sites:
+# Optional Docker setup, for running the agent on its own. In BridgeBot's deployment the agent is a service in
+# BridgeBot's docker-compose.yml instead (its spec 066). Ports are published on 127.0.0.1 only.
+# Point DATABASE_URL at your ParadeDB and set the operator key (optional) + your own sites:
 #   DATABASE_URL=postgresql://user:pass@host:5432/db ANTHROPIC_API_KEY=sk-ant-... \
 #   TICKET_AGENT_ACCESS_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(32))') \
 #   CORS_ORIGINS=https://bridgebot.example.com docker compose up --build
@@ -9,13 +11,14 @@ services:
   agent:
     build: ./backend
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@paradedb:5432/bridgebot_kb}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       TICKET_AGENT_DEFAULT_MODEL: ${TICKET_AGENT_DEFAULT_MODEL:-claude-sonnet-5-5}
       KB_MIN_SIMILARITY: ${KB_MIN_SIMILARITY:-0.52}
-      TICKET_AGENT_ACCESS_KEY: ${TICKET_AGENT_ACCESS_KEY:?set TICKET_AGENT_ACCESS_KEY (32+ characters)}
+      # Optional operator key (32+ characters) for the test page; workspace keys come from kb_api_keys.
+      TICKET_AGENT_ACCESS_KEY: ${TICKET_AGENT_ACCESS_KEY:-}
       CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS to your own sites, comma-separated}
       TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
     restart: unless-stopped
@@ -28,9 +31,10 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: bridgebot_kb
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
-      - paradedb-data:/var/lib/postgresql/data
+      # paradedb:latest is PostgreSQL 18, which keeps its data under /var/lib/postgresql.
+      - paradedb-data:/var/lib/postgresql
 
 volumes:
   paradedb-data:

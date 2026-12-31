@@ -19,7 +19,7 @@ def test_health(s):
     assert r.status_code == 200
     d = r.json()
     assert d["database"]["connected"] is True
-    assert d["bm25_mode"] == "fulltext"
+    assert d["bm25_mode"] in ("paradedb", "fulltext")  # pg_search, or the plain-Postgres fallback
     assert d["vector_search"] is True
     assert d["anthropic_key_configured"] is False
     assert set(d["models"]) == {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"}

@@ -16,6 +16,8 @@ When the two are connected, BridgeBot pulls a Zendesk ticket and its full commen
 
 The agent never talks to Zendesk. BridgeBot fetches tickets and posts any notes, and the agent reads the same KB BridgeBot writes to.
 
+**In BridgeBot's own deployment** (its spec 066), the agent is a service in BridgeBot's `docker-compose.yml`, with its own database login, and BridgeBot calls it with each workspace's own key. Each key works only for its own workspace. You don't need the steps below for that; they are for running the agent separately.
+
 ## 1. Point the agent at BridgeBot's Knowledge Base
 
 BridgeBot keeps its KB in ParadeDB, at the database in `PARADEDB_URL` in BridgeBot's `backend/.env`. Set the agent's `DATABASE_URL` to that same database.
@@ -25,12 +27,12 @@ BridgeBot keeps its KB in ParadeDB, at the database in `PARADEDB_URL` in BridgeB
 
 The agent searches by `instance_id`, which is the BridgeBot workspace ID. BridgeBot fills it in automatically for each ticket.
 
-## 2. Start the agent with an access key
+## 2. Start the agent
 
 Follow [build-and-run.md](build-and-run.md) and keep the agent on the loopback address:
 
 ```bash
-python3 -c 'import secrets; print(secrets.token_urlsafe(32))'     # put this in TICKET_AGENT_ACCESS_KEY
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'     # optional operator key: TICKET_AGENT_ACCESS_KEY
 backend/.venv/bin/python -m ticket_agent serve --host 127.0.0.1 --port 8001
 ```
 
@@ -42,8 +44,9 @@ In BridgeBot's `backend/.env`, on the server side only:
 
 ```bash
 TICKET_AGENT_URL=http://127.0.0.1:8001
-TICKET_AGENT_ACCESS_KEY=<the same key as the agent's TICKET_AGENT_ACCESS_KEY>
 ```
+
+From spec 066, BridgeBot sends each workspace's own key, issued in `kb_api_keys` (scope `ticket.analyze`), so the agent's database login needs `SELECT` on that table. Older BridgeBot versions send `TICKET_AGENT_ACCESS_KEY` instead, which must then equal the agent's operator key.
 
 Restart BridgeBot's backend. Workspaces can't enter the URL themselves; only the server operator sets it. Without `TICKET_AGENT_URL`, the option is hidden and every workspace uses BridgeBot's built-in analysis.
 
@@ -51,7 +54,7 @@ Never put the key in BridgeBot's frontend or in any `REACT_APP_*` variable.
 
 ## 4. Turn it on for a workspace
 
-In BridgeBot, go to **Bot Settings → Zendesk Ticket Analysis** and choose **External agent**. The choice is saved per workspace as `zendesk_ticket_engine`, with the value `builtin` or `external`. Other workspaces are unaffected.
+From spec 066, the agent is on for every workspace by default, and a superadmin can turn it off for one on Zendesk Settings. (Before that, spec 032 sent every workspace to the agent once `TICKET_AGENT_URL` was set.)
 
 ## 5. Use it
 
@@ -110,7 +113,7 @@ Use any of these to test the KB, or to compare results, before switching a works
 ## Running the agent on a different machine
 
 - Set `TICKET_AGENT_URL` to an address BridgeBot can reach, and start the agent with `--host 0.0.0.0`, or on that machine's private address.
-- Put TLS in front of the agent, for example nginx or Caddy, or keep both machines on a private network or a WireGuard tunnel. The access key travels in a header, so it must not cross the internet in plain HTTP.
+- Put TLS in front of the agent, for example nginx or Caddy, or keep both machines on a private network or a WireGuard tunnel. Keys travel in a header, so it must not cross the internet in plain HTTP.
 - Behind a reverse proxy, set `TRUSTED_PROXY_HOPS=1`, so the failed-key lockout counts the real client address and not the proxy's.
 - The agent also needs to reach ParadeDB from its own machine.
 
@@ -122,7 +125,7 @@ BridgeBot shows agent problems as a 502 with a readable message. It never silent
 | --- | --- |
 | No **Zendesk Ticket Analysis** card in Bot Settings | `TICKET_AGENT_URL` isn't set in BridgeBot's environment, or the backend wasn't restarted after you set it. |
 | "Ticket Analysis Agent isn't reachable" | The agent isn't running, or it is on a different host or port. Check with `curl http://127.0.0.1:8001/api/health`: without a key, a running agent answers 401. |
-| "rejected BridgeBot's access key" | `TICKET_AGENT_ACCESS_KEY` differs between the two servers, or the agent's failed-key lockout (20 failures in 5 minutes) is active. Make the keys match and restart both. |
+| "rejected BridgeBot's access key" | The workspace's key was revoked or can't be read (check `workspace_keys` in the agent's `/api/health`: its login needs `SELECT` on `kb_api_keys`), or the failed-key lockout (20 failures in 5 minutes) is active. With an older BridgeBot, `TICKET_AGENT_ACCESS_KEY` must equal the agent's operator key. |
 | "didn't answer within 600 seconds" | A very long thread or a slow model. Check the agent's log and the run in Run history. |
 | "error 424: …" | The agent couldn't reach Anthropic or the database. The message says which. Check the agent's `/api/health`. |
 | Every ticket returns `Needs agent review` | The KB has nothing for that workspace, or the wrong one. Run `/api/health?instance_id=<id>` to see warnings such as `empty_kb`, and check `/api/kb/status` for that workspace. Then check the draft's `reason`, and the KB scores in the debug output on the test page. |

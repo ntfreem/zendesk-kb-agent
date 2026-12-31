@@ -32,9 +32,9 @@ python -m ticket_agent serve --port 8001
 - `serve` asks for anything that isn't set:
   - the database connection string (`DATABASE_URL`)
   - the Anthropic key (`ANTHROPIC_API_KEY`)
-  - the **access key** (`TICKET_AGENT_ACCESS_KEY`, at least 32 characters; leave it empty to generate one, which is printed once)
+  - the **operator key** (`TICKET_AGENT_ACCESS_KEY`, at least 32 characters; leave it empty to generate one, which is printed once, or enter `-` for none). It's optional: see *Keys* below.
   - the **allowed sites** (`CORS_ORIGINS`)
-- Without a terminal (Docker, systemd), `serve` refuses to start when the access key is missing or weaker than 32 characters, or when `CORS_ORIGINS` is empty or `*`.
+- Without a terminal (Docker, systemd), `serve` refuses to start when the operator key is set but shorter than 32 characters, or when `CORS_ORIGINS` is empty or `*`. With no operator key, it starts and accepts workspace keys only.
 - `python -m ticket_agent analyze request.json` analyzes one request from the command line.
 - `python -m ticket_agent seed-demo` loads the sample KB into instance `demo`.
 
@@ -42,7 +42,7 @@ python -m ticket_agent serve --port 8001
 The agent doesn't need Docker. If you prefer it, use `backend/Dockerfile` with `docker-compose.yml` at the repo root:
 ```bash
 DATABASE_URL=postgresql://user:pass@host:5432/db ANTHROPIC_API_KEY=sk-ant-... \
-TICKET_AGENT_ACCESS_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(32))') \
+TICKET_AGENT_ACCESS_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(32))') \  # optional operator key
 CORS_ORIGINS=https://bridgebot.example.com docker compose up --build
 # or a throwaway local ParadeDB with the sample KB:
 docker compose --profile local-db up --build && docker compose exec agent python -m ticket_agent seed-demo
@@ -71,17 +71,27 @@ docker compose --profile local-db up --build && docker compose exec agent python
 
   If the draft asks for any of them, it is regenerated once with the offending sentences quoted. Any sentence still asking is removed. The result is reported in `solution.id_check` and `debug.draft_prompt.id_check`.
 
-## Access key and allowed sites
-- Every `/api` endpoint, including `/api/health` and `/api/runs`, needs the key as `X-Access-Key: <key>` or `Authorization: Bearer <key>`.
+## Keys and allowed sites
+Every `/api` endpoint, including `/api/health` and `/api/runs`, needs a key as `X-Access-Key: <key>` or `Authorization: Bearer <key>`. There are two kinds:
+
+- **Workspace keys** (BridgeBot spec 066). BridgeBot issues one per workspace, in its `kb_api_keys` table, with the scope `ticket.analyze`. They have the same format and hash as bridgebot-kb-api keys (`bbkb_<key_id>_<secret>`, SHA-256).
+  - The agent reads the key's row on every request, so new, rotated and revoked keys apply at once, without a restart. The database login needs `SELECT` on `kb_api_keys`.
+  - A key works only for its own workspaces. A request naming another workspace (`instance_id` on analyze, KB search, KB status, KB entries or health) gets `403`.
+  - `/api/runs` lists only the key's own workspaces' runs, and `/api/runs/{id}` answers `404` for another workspace's run. `/api/kb/status` lists only the key's workspaces.
+  - A disabled or expired key, or one without `ticket.analyze` (such as a KB API key with only `kb.*` scopes), gets `401`. The KB API in turn refuses agent keys: they have no `kb.*` scope.
+  - If the key table can't be reached, the request gets `503`, never access. `/api/health` reports `workspace_keys: {readable, error}`.
+- **The operator key** (`TICKET_AGENT_ACCESS_KEY`, optional, at least 32 characters). It sees every workspace, as the single shared key did before. It's meant for the test page; BridgeBot doesn't need it. `/api/health` reports `operator_key_configured`.
+
+Both kinds:
   - A wrong or missing key gets `401`.
-  - After 20 failed attempts from one client in 5 minutes, that client's invalid requests get `429` with `Retry-After`. A request with the valid key is never locked out.
+  - After 20 failed attempts from one client in 5 minutes, that client's invalid requests get `429` with `Retry-After`. A request with a valid key is never locked out.
   - Behind proxies, set `TRUSTED_PROXY_HOPS` to the number of proxies you control (for example `1` behind a single nginx). The client is then taken from that many hops from the right of `X-Forwarded-For`. The client-written left part is ignored.
   - With the default `0`, the socket peer is used.
   - The limiter is in-process, so each worker or replica counts on its own.
   - The key is compared in constant time. `/docs` and `/openapi.json` are disabled.
 - CORS only allows the sites in `CORS_ORIGINS` (comma-separated, `*` refused). Only the `X-Access-Key`, `Authorization` and `Content-Type` headers are allowed. CORS is not authentication: server-to-server callers like BridgeBot are not affected by it, and they still need the key.
 - The test page asks for the key on load. It keeps the key in that browser tab only (sessionStorage) and never in the build. "Lock" forgets it.
-- Keep the key in BridgeBot's server-side environment, never in browser code. Rotate it by changing `TICKET_AGENT_ACCESS_KEY` on both sides and restarting.
+- Keys stay on servers, never in browser code. Workspace keys are rotated and revoked on BridgeBot's API Keys page. Rotate the operator key by changing `TICKET_AGENT_ACCESS_KEY` and restarting.
 
 ## Test page (React, optional)
 ```bash
@@ -123,7 +133,9 @@ Other endpoints: `GET /api/health`, `POST /api/kb/search`, `GET /api/kb/status`,
 Runs are logged to the agent's own table `ticket_agent_runs`, in the same PostgreSQL database. API keys are never stored.
 
 Errors:
-- `401`/`429`: access key.
+- `401`/`429`: key missing, wrong, revoked or expired; too many failures.
+- `403`: the key can't be used for that workspace.
+- `503`: workspace keys can't be checked right now (database unreachable).
 - `422`: invalid request.
 - `424`: Anthropic or database problem. This includes an answer cut off at the output token limit, reported as "malformed JSON (the answer hit the output token limit...)".
 - `500`: unexpected error.
@@ -131,12 +143,12 @@ Errors:
 Every failed run is still logged with its error, except in `dry_run`.
 
 ## Calling from BridgeBot
-Set `TICKET_AGENT_URL` and `TICKET_AGENT_ACCESS_KEY` in BridgeBot's backend environment (server-side only).
+Set `TICKET_AGENT_URL` in BridgeBot's backend environment (server-side only). From spec 066, BridgeBot sends each workspace's own key; older BridgeBot versions send `TICKET_AGENT_ACCESS_KEY`, which then has to match the agent's operator key.
 ```python
 import os, httpx
 
 AGENT_URL = os.environ["TICKET_AGENT_URL"]
-AGENT_HEADERS = {"X-Access-Key": os.environ["TICKET_AGENT_ACCESS_KEY"]}
+AGENT_HEADERS = {"X-Access-Key": workspace_agent_key}  # the workspace's own key (kb_api_keys, ticket.analyze)
 
 payload = {"instance_id": instance_id, "model": config.get("model"), "ticket": {**ticket, "comments": history},
            "persona": config.get("persona"), "custom_instructions": config.get("custom_instructions"),

@@ -38,7 +38,7 @@ On a machine that already runs BridgeBot, `scripts/connect_bridgebot.py` does th
 | Setting | Required | What it is |
 | --- | --- | --- |
 | `DATABASE_URL` | yes | `postgresql://user:password@host:port/database` for the database holding the KB tables. |
-| `TICKET_AGENT_ACCESS_KEY` | yes | The shared secret every caller sends as `X-Access-Key`. It must be at least 32 characters. Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. |
+| `TICKET_AGENT_ACCESS_KEY` | no | The operator key, for the test page: it sees every workspace. At least 32 characters; generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. BridgeBot calls with each workspace's own key from its `kb_api_keys` table instead (see *Keys* in `backend/ticket_agent/README.md`), so the database login needs `SELECT` on that table. |
 | `CORS_ORIGINS` | yes | A comma-separated list of the browser sites allowed to call the agent, such as the test page `http://localhost:3001`. `*` is refused. BridgeBot calls server to server, so it doesn't need to be listed. |
 | `ANTHROPIC_API_KEY` | no | Used when a request doesn't include `api_key`. Without it, every caller must send its own key. |
 | `TICKET_AGENT_DEFAULT_MODEL` | no | The model used when a request doesn't name one: `claude-haiku-5-5`, `claude-sonnet-5-5` (the default) or `claude-opus-5-5`. |
@@ -71,8 +71,8 @@ cd backend
 ```
 
 - Use `--host 127.0.0.1` when BridgeBot runs on the same machine. Use `0.0.0.0` only if another machine has to reach the agent, and then put TLS in front of it (see the integration guide).
-- When run in a terminal, `serve` prompts for any required setting that is missing. If you leave the access key empty, it generates one and prints it once.
-- Without a terminal (systemd, Docker, nohup), `serve` refuses to start when the access key is missing or shorter than 32 characters, or when `CORS_ORIGINS` is empty or `*`.
+- When run in a terminal, `serve` prompts for any setting that is missing. If you leave the operator key empty, it generates one and prints it once; enter `-` for none.
+- Without a terminal (systemd, Docker, nohup), `serve` refuses to start when the operator key is set but shorter than 32 characters, or when `CORS_ORIGINS` is empty or `*`. With no operator key, only workspace keys work.
 - An equivalent entry point is `.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8001`, run from `backend/`.
 
 ### Keep it running (systemd)
