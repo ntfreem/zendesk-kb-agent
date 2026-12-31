@@ -13,7 +13,7 @@ from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KnowledgeBase
 from .v2kb import V2KnowledgeBase
 from .llm import Claude, LLMError
 from .store import RunStore
-from .thread import chunk_thread, normalize_comments, thread_text
+from .thread import chunk_thread, normalize_comments, thread_text, ticket_details
 
 NEEDS_REVIEW = "Needs agent review"
 logger = logging.getLogger("ticket_agent")
@@ -58,7 +58,8 @@ class TicketAnalysisAgent:
             note = prompts.FIRST_CHUNK_NOTE if len(chunks) == 1 else prompts.CHUNK_NOTE.format(k=k, n=len(chunks))
             system = prompts.UNDERSTANDING_SYSTEM.replace("{chunk_note}", note)
             user = prompts.understanding_user(ticket.get("subject"), ticket.get("status"),
-                                              carried if len(chunks) > 1 else None, chunk["text"])
+                                              carried if len(chunks) > 1 else None, chunk["text"],
+                                              ticket_details(ticket))
             started = time.monotonic()
             out = await llm.complete(model, system, user, prompts.UNDERSTANDING_SCHEMA)
             carried = {**prompts.EMPTY_UNDERSTANDING, **out["data"]}
@@ -76,6 +77,7 @@ class TicketAnalysisAgent:
                         thread: str = "") -> tuple[str, dict]:
         # No separate unverified list: the summary has no "Unverified" section; claims are attributed in place.
         summary_input = {"subject": ticket.get("subject"), "status": ticket.get("status"),
+                         **({"ticket_details": d} if (d := ticket_details(ticket)) else {}),
                          "ticket_account": {k: v for k, v in understanding.items() if k != "unverified"}}
         # The ticket as written, so the summary states its facts first-hand; very long threads rely on the account.
         if thread and len(thread) <= prompts.SUMMARY_THREAD_MAX_CHARS:

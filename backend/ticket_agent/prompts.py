@@ -80,12 +80,18 @@ conflicts and in unverified. Do not pick a side.
 - provided_by_customer: information the customer already supplied (transaction IDs, screenshots, addresses, \
 dates). verified is true only if an agent states it was checked. Anything listed here must never be requested again.
 - key_facts: the facts that matter for the answer, including agent actions and corrections.
-- Internal notes are agent-only context; treat them as agent statements.
-- A "Quoted history" entry, when present, is the ticket description: the customer's first email with the earlier \
-correspondence it quotes (messages from the customer and from agents). It is background, not a comment of this \
-ticket: attribute each statement in it to the customer or the agent as the quote shows. The current issue comes \
-from this ticket's comments; the history can settle or narrow it (for example something already done). Quoting \
-doesn't make a claim verified.
+- Internal notes are agent-only context; treat them as agent statements (except BridgeBot notes, below).
+- Entry labels. "Ticket description": the ticket's first message as Zendesk received it, shown because it holds \
+text the comments don't; it can hold current issue information, so read it like a message of this ticket. \
+"Quoted history" (quoted in the description) and "Quoted in #n" (quoted inside comment #n) are earlier \
+correspondence below a quote marker: background, attributed to the customer or the agent as the quote shows, not \
+to the comment's author; they can settle or narrow the current issue (for example something already done), and \
+quoting doesn't make a claim verified. Current issue information can come from the description and the comments. \
+"Other end-user": an end-user who isn't the requester (a CC, another address of the customer, or someone else); \
+what they write is customer-side, but don't assume they are the requester. "BridgeBot (AI note)": an earlier \
+AI-generated note by BridgeBot, not evidence and not an agent's statement or check. An internal note marked \
+"BridgeBot AI header (authorship not confirmed)" is probably the same; don't rely on it as an agent's check. \
+"Attachments (contents not read)": only their names, types and sizes are known.
 - kb_search_query: 8 to 30 keywords for searching a knowledge base for the current unresolved issue only: product \
 and feature names, asset names, error messages, the action that failed. If a detail is ambiguous include each \
 candidate (e.g. both asset names). Exclude resolved issues, greetings, names, emails and long identifiers. Empty \
@@ -104,9 +110,10 @@ CHUNK_NOTE = ("The thread is long, so it is read in chronological chunks. This i
               "corrects or supersedes it, and add what the new comments establish.")
 
 
-def understanding_user(subject: str, status: str, carried: dict | None, chunk_text: str) -> str:
+def understanding_user(subject: str, status: str, carried: dict | None, chunk_text: str,
+                       details: list[str] = ()) -> str:
     import json
-    parts = [f"Ticket subject: {subject or '(none)'}", f"Ticket status: {status or '(unknown)'}"]
+    parts = [f"Ticket subject: {subject or '(none)'}", f"Ticket status: {status or '(unknown)'}", *details]
     if carried is not None:
         parts.append("Account carried forward from earlier chunks (JSON):\n" + json.dumps(carried, indent=1))
     parts.append("<ticket_comments>\n" + chunk_text + "\n</ticket_comments>")
@@ -129,8 +136,9 @@ State only facts the ticket contains. Do not assume, infer, guess or speculate: 
 outcomes, next steps or details the ticket doesn't state, and don't present a suggestion, claim or plan as if it \
 happened. Attribute claims to who made them (the customer says…, the agent confirmed…). When something is \
 unclear, unconfirmed or conflicting, say so plainly instead of choosing; where the account records a correction \
-or a conflict, follow the ticket's own words. A "Quoted history" entry is earlier correspondence quoted in the \
-ticket description: present what it shows as earlier correspondence, not as new messages in this ticket. Cite \
+or a conflict, follow the ticket's own words. "Quoted history" and "Quoted in #n" entries are earlier \
+correspondence: present what they show as earlier correspondence, not as new messages in this ticket. Don't present \
+a BridgeBot AI note, confirmed or not, as an agent's statement or check. Cite \
 comment refs in brackets for key details, e.g. [c123]. Keep \
 transaction IDs, addresses, amounts and asset names verbatim. Plain text, short paragraphs or bullets.
 Leave out these sections entirely: a status line or status section at the top (start straight with the issue), \

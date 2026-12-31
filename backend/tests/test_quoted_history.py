@@ -1,6 +1,7 @@
-"""Spec 063: the quoted email history in a follow-up ticket's description becomes its own thread entry."""
+"""Spec 063 / 068: the quoted email history in a follow-up ticket's description becomes its own thread entry.
+Spec 068: only below a clear quote marker; other text the comments lack is the ticket description."""
 from ticket_agent import highlights, onchain
-from ticket_agent.thread import (HISTORY_REF, HISTORY_ROLE, chunk_thread, description_has_history, format_comment,
+from ticket_agent.thread import (DESCRIPTION_REF, HISTORY_REF, HISTORY_ROLE, adds_text, chunk_thread, format_comment,
                                  normalize_comments)
 
 # CIP-19 test vector: a valid mainnet base address that belongs to no customer.
@@ -58,23 +59,25 @@ def test_spelled_out_emoji_and_list_numbers_add_nothing():
 
 
 def test_short_but_meaningful_extras_are_kept():
+    # Spec 068: kept as the ticket description, not assumed to be history (none has a clear quote marker).
     for extra in (f"On 8 December 2026 at 21:19 UTC, Sam wrote: {ADDRESS}",  # a short quoted reply
                   "tx " + "ab" * 32,                                          # a transaction ID
                   "I sent it on 3 December.",                                 # a date
                   "Sorry, I meant NIGHT, not ADA.",                           # a correction
                   "2026-12-08"):
         description = NEW_MESSAGE + "\n" + extra
-        assert description_has_history(description, NEW_MESSAGE), extra
+        assert adds_text(description, NEW_MESSAGE), extra
         ticket = follow_up_ticket("")
         ticket["description"] = description
-        assert normalize_comments(ticket)[0]["ref"] == HISTORY_REF, extra
+        first = normalize_comments(ticket)[0]
+        assert first["ref"] == DESCRIPTION_REF and not first.get("history") and extra in first["body"], extra
 
 
 def test_only_the_known_formatting_differences_are_ignored():
     # Zendesk's description writes emoji as shortcodes and numbers list items; nothing else is ignored.
-    assert not description_has_history("Done :wave:\n1. one\n2) two", "Done 👋\n- one\n- two")
-    assert description_has_history("Done :wave: 3 NIGHT", "Done 👋")
-    assert not description_has_history("At 02:15:04 it failed", "At 02:15:04 it failed")  # times aren't shortcodes
+    assert not adds_text("Done :wave:\n1. one\n2) two", "Done 👋\n- one\n- two")
+    assert adds_text("Done :wave: 3 NIGHT", "Done 👋")
+    assert not adds_text("At 02:15:04 it failed", "At 02:15:04 it failed")  # times aren't shortcodes
 
 
 def test_without_comments_the_description_is_used_as_before():
@@ -98,7 +101,7 @@ def test_long_history_is_kept_whole_and_chunked_like_any_comment():
 def test_history_entry_is_labelled_for_the_model_and_the_agent():
     comments = normalize_comments(follow_up_ticket())
     head = format_comment(comments[0]).splitlines()[0]
-    assert head.startswith("[chistory] · Quoted history (the ticket description")
+    assert head.startswith("[chistory] · Quoted history (quoted in the ticket description")
     assert "#" not in head.split("·")[0]
     assert "Address check (by the agent's code" in format_comment(comments[0])
     text = highlights.readable_refs("Redeemed earlier [chistory]; now asks [c55]. Both [chistory, c55].", comments)

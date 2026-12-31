@@ -1,6 +1,8 @@
 """Code check: the suggested solution must never ask for an identifier the customer already supplied."""
 import re
 
+from .thread import customer_side
+
 # Identifier kinds and the phrases a draft would use to ask for them.
 KINDS = {
     "transaction_id": ["transaction id", "transaction hash", "tx id", "txid", "tx hash", "transaction reference",
@@ -43,7 +45,7 @@ def supplied_identifiers(comments: list[dict], understanding: dict) -> list[dict
     """Identifiers the customer supplied: regex over customer comments plus the account's provided list."""
     found: dict[tuple, dict] = {}
     for c in comments:
-        if c.get("role") != "Customer":
+        if not customer_side(c):
             continue
         for kind, pattern in _PATTERNS.items():
             for value in pattern.findall(c.get("body") or ""):
