@@ -8,7 +8,7 @@ from ticket_agent import AgentConfig, TicketAnalysisAgent
 from ticket_agent import llm as llm_mod
 from ticket_agent.api import create_app
 from ticket_agent.llm import LLMError
-from ticket_agent.thread import normalize_comments
+from ticket_agent.thread import customer_side, normalize_comments
 
 TX = "a" * 64
 DEAD_DB = "postgresql://x:y@127.0.0.1:1/none"
@@ -23,8 +23,13 @@ def test_zendesk_end_users_are_customers():
         {"id": 5, "author_id": 5, "role": "admin", "body": "x"},
         {"id": 6, "author_id": 6, "role": "agent", "public": False, "body": "x"},
         {"id": 7, "author_id": 7, "body": "x"}]}
-    roles = [c["role"] for c in normalize_comments(ticket)]
-    assert roles == ["Customer", "Customer", "Customer", "Customer", "Agent", "Agent (internal note)", "Agent"]
+    comments = normalize_comments(ticket)
+    roles = [c["role"] for c in comments]
+    # Spec 068: an end-user who isn't the requester is labelled "Other end-user"; the customer-only rules still
+    # read them as customer-side.
+    assert roles == ["Customer", "Other end-user", "Other end-user", "Customer", "Agent", "Agent (internal note)",
+                     "Agent"]
+    assert [customer_side(c) for c in comments] == [True, True, True, True, False, False, False]
 
 
 def _agent():

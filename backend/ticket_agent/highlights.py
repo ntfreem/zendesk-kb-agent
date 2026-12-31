@@ -16,7 +16,7 @@ import re
 from datetime import datetime
 
 from .addresses import defuse_markers, short
-from .thread import SYSTEM_AUTHOR
+from .thread import BRIDGEBOT_NOTE_ROLE, SYSTEM_AUTHOR, customer_side
 
 TECH_NOTE = "tech_note"
 
@@ -51,7 +51,7 @@ _SECONDFI = re.compile(r"\bsecond\s?fi\b", re.IGNORECASE)
 
 def mentions_secondfi(comments: list[dict]) -> bool:
     return any(_SECONDFI.search(c.get("body") or "") for c in comments
-               if c.get("role") == "Customer" or str(c.get("author_id")) == SYSTEM_AUTHOR)
+               if customer_side(c) or str(c.get("author_id")) == SYSTEM_AUTHOR)
 
 
 def secondfi_note(sent: list[dict]) -> dict | None:
@@ -151,7 +151,7 @@ def customer_cardano_checks(comments: list[dict]) -> list[dict]:
     for c in comments:
         chat = set(c.get("customer_chat_addresses") or [])
         for check in c.get("address_checks") or []:
-            if check["chain"] == "Cardano" and (c.get("role") == "Customer" or check["address"] in chat) \
+            if check["chain"] == "Cardano" and (customer_side(c) or check["address"] in chat) \
                     and check["address"] not in seen:
                 seen.add(check["address"])
                 out.append(check)
@@ -189,9 +189,17 @@ def _ref_label(c: dict) -> str:
     """"#3, customer, 4 Dec": the comment's place in the thread (as Zendesk lists it), who wrote it and when."""
     if c.get("history"):  # spec 063: the description's quoted email history, not a numbered comment
         return "quoted history"
+    if c.get("description"):  # spec 068: the description's text that the comments lack
+        return "ticket description"
+    if c.get("quoted_in"):  # spec 068: text quoted inside a comment
+        return f"quoted in #{c['quoted_in']}"
     role = str(c.get("role") or "")
     if str(c.get("author_id")) == SYSTEM_AUTHOR and role != "Customer":
         who = "chat transcript"  # posted by Zendesk's system user; it holds the customer's chat
+    elif role == BRIDGEBOT_NOTE_ROLE:
+        who = "BridgeBot AI note"
+    elif c.get("bridgebot_header"):
+        who = "internal note, BridgeBot AI header (not confirmed)"
     else:
         who = "internal note" if "internal note" in role else role.lower() or "comment"
     label = f"#{c['n']}, {who}"

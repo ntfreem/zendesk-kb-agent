@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 import httpx
 
 from .addresses import cardano_payment_kind
+from .thread import customer_side
 
 logger = logging.getLogger("ticket_agent.onchain")
 
@@ -94,7 +95,7 @@ def addresses_to_check(comments: list[dict]) -> list[str]:
     customer's comments, and from the customer's own lines in chat transcripts (posted by Zendesk's system user)."""
     out: list[str] = []
     for c in comments:
-        from_customer = c.get("role") == "Customer"
+        from_customer = customer_side(c)
         chat = set(c.get("customer_chat_addresses") or [])
         for check in c.get("address_checks") or []:
             if ((from_customer or check["address"] in chat) and check["chain"] == "Cardano" and check["ok"]
