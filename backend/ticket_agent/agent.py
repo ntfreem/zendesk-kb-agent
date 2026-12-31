@@ -6,7 +6,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-from . import guard, highlights, onchain, prompts
+from . import account, guard, highlights, onchain, prompts
 from .samples import SAMPLE_KB
 from .config import AgentConfig
 from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KnowledgeBase
@@ -54,19 +54,30 @@ class TicketAnalysisAgent:
         chunks = [{"refs": [c["ref"] for c in comments], "text": full}] if len(full) <= chunk_chars \
             else chunk_thread(comments, chunk_chars)
         carried, passes = None, []
+        valid = {c["ref"] for c in comments}
         for k, chunk in enumerate(chunks, 1):
             note = prompts.FIRST_CHUNK_NOTE if len(chunks) == 1 else prompts.CHUNK_NOTE.format(k=k, n=len(chunks))
             system = prompts.UNDERSTANDING_SYSTEM.replace("{chunk_note}", note)
             user = prompts.understanding_user(ticket.get("subject"), ticket.get("status"),
-                                              carried if len(chunks) > 1 else None, chunk["text"],
+                                              account.model_view(carried) if carried is not None else None,
+                                              chunk["text"],
                                               ticket_details(ticket))
             started = time.monotonic()
             out = await llm.complete(model, system, user, prompts.UNDERSTANDING_SCHEMA)
-            carried = {**prompts.EMPTY_UNDERSTANDING, **out["data"]}
+            # Spec 069: checked and completed in code; after a later chunk, nothing carried is lost by accident.
+            data, chunk_changes = (account.preserve(carried, out["data"], valid) if carried is not None
+                                   else (out["data"], []))
+            carried, checks = account.check(data, comments, full)
             passes.append({"chunk": k, "of": len(chunks), "refs": chunk["refs"], "chars": len(chunk["text"]),
-                           "system": system, "user": user, "output": carried, "usage": out["usage"],
+                           "system": system, "user": user, "output": out["data"], "checks": checks,
+                           "chunk_changes": chunk_changes, "usage": out["usage"],
                            "ms": int((time.monotonic() - started) * 1000)})
-        return carried or dict(prompts.EMPTY_UNDERSTANDING), passes, full, comments
+        if carried is None:
+            carried, _ = account.check({}, comments, full)
+        carried["account_checks"] = {**passes[-1]["checks"],
+                                     "chunks": [r for p in passes for r in p["chunk_changes"]]} if passes \
+            else {}
+        return carried, passes, full, comments
 
     @staticmethod
     def kb_query(understanding: dict) -> str:
@@ -75,10 +86,10 @@ class TicketAnalysisAgent:
 
     async def summarize(self, llm, model, ticket, understanding, request, chain_task=None,
                         thread: str = "") -> tuple[str, dict]:
-        # No separate unverified list: the summary has no "Unverified" section; claims are attributed in place.
+        # Spec 069: unverified claims included, labelled by their verification; the code's checks stay in debug.
         summary_input = {"subject": ticket.get("subject"), "status": ticket.get("status"),
                          **({"ticket_details": d} if (d := ticket_details(ticket)) else {}),
-                         "ticket_account": {k: v for k, v in understanding.items() if k != "unverified"}}
+                         "ticket_account": {k: v for k, v in understanding.items() if k != "account_checks"}}
         # The ticket as written, so the summary states its facts first-hand; very long threads rely on the account.
         if thread and len(thread) <= prompts.SUMMARY_THREAD_MAX_CHARS:
             summary_input["ticket_thread"] = thread
@@ -101,9 +112,10 @@ class TicketAnalysisAgent:
             request.get("persona"), request.get("bot_name"), request.get("custom_instructions"), "draft")
         draft_input = {
             "subject": ticket.get("subject"),
-            "ticket_account": {k: understanding.get(k) for k in (
+            # The draft step is unchanged by spec 069: it receives the account's fields in their earlier shape.
+            "ticket_account": account.legacy_view(understanding, (
                 "current_issue", "unverified", "provided_by_customer", "conflicts", "corrections",
-                "key_facts", "resolved_issues")},
+                "key_facts", "resolved_issues")),
             "workspace_knowledge": evidence["knowledge"]["context"],
             "ticket_solutions": evidence["ticket_solutions"]["context"],
             "web_pages": evidence["urls"]["context"],
