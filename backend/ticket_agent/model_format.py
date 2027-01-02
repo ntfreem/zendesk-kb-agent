@@ -8,8 +8,11 @@ tagged with the account section it belongs to, and this module converts it deter
 - to_account(): model output -> account structure (ACCOUNT_SCHEMA), before account.check();
 - from_account(): account -> model format, for the account carried into the next chunk of a long thread.
 
-Nothing is dropped silently: a value the account can't hold (an unknown section or label, a field the section
-doesn't use, a second original issue) is recorded in the conversion records, which the agent keeps in
+Each section's classification has its own field, with only its own values: a request's status, a fact's kind, a
+resolved issue's resolution_basis. Each is checked on its own; a value is never moved from one field to another.
+
+Nothing is dropped silently: a value the account can't hold (an unknown section, an empty or unknown
+classification, a field the section doesn't use, a second original issue) is recorded in the conversion records, which the agent keeps in
 account_checks["conversion"]. Item order within each section is kept, so the thread's chronology is too.
 """
 import copy
@@ -25,15 +28,15 @@ LISTS = ("customer_requests", "open_issues", "resolved_issues", "key_facts", "pr
          "conflicts", "corrections", "missing_information")
 SECTIONS = SINGLES + LISTS
 
-# label: the one per-section classification the account keeps, under its own field name.
-LABEL_FIELD = {"customer_requests": "status", "key_facts": "kind", "resolved_issues": "resolution_basis"}
-LABELS = {"customer_requests": ("resolved", "open", "superseded", "unclear"),
-          "key_facts": ("transaction_id", "identifier", "asset", "amount", "date", "error", "action_taken", "outcome",
-                        "correction", "detail"),
-          "resolved_issues": ("customer_confirmed", "agent_reported_done")}
-# A label the account can't hold becomes one that claims nothing: an unclear request, a plain detail, or a resolution
+# The three classifications, each its own field with its own values (spec 069, separate fields), used by one section.
+CLASS_FIELDS = {"status": ("resolved", "open", "superseded", "unclear"),
+                "kind": ("transaction_id", "identifier", "asset", "amount", "date", "error", "action_taken", "outcome",
+                         "correction", "detail"),
+                "resolution_basis": ("customer_confirmed", "agent_reported_done")}
+CLASS_SECTION = {"status": "customer_requests", "kind": "key_facts", "resolution_basis": "resolved_issues"}
+# An empty or unknown value becomes one that claims nothing: an unclear request, a plain detail, or a resolution
 # with no basis (which account.check() then keeps open as "resolution unconfirmed").
-LABEL_DEFAULT = {"customer_requests": "unclear", "key_facts": "detail", "resolved_issues": ""}
+CLASS_DEFAULT = {"status": "unclear", "kind": "detail", "resolution_basis": ""}
 ATTR_VALUES = {"said_by": tuple(prompts.SOURCES), "verification": tuple(prompts.VERIFICATION),
                "relevance": ("current", "background")}
 ATTR_DEFAULT = {"said_by": "unknown", "verification": "stated", "relevance": "current"}
@@ -44,10 +47,10 @@ _ATTRS = tuple(ATTR_VALUES)
 FIELDS = {
     "original_issue": ("id", "text", "refs") + _ATTRS,
     "customer_objective": ("text", "refs", "issues") + _ATTRS,
-    "customer_requests": ("text", "refs", "issues", "label") + _ATTRS,
+    "customer_requests": ("text", "refs", "issues", "status") + _ATTRS,
     "open_issues": ("id", "text", "refs") + _ATTRS,
-    "resolved_issues": ("id", "text", "refs", "label", "resolution_refs") + _ATTRS,
-    "key_facts": ("text", "refs", "issues", "label") + _ATTRS,
+    "resolved_issues": ("id", "text", "refs", "resolution_basis", "resolution_refs") + _ATTRS,
+    "key_facts": ("text", "refs", "issues", "kind") + _ATTRS,
     "provided_by_customer": ("text", "refs", "issues") + _ATTRS,
     "unverified": ("text", "refs", "issues") + _ATTRS,
     "conflicts": ("text", "refs", "issues") + _ATTRS,
@@ -56,10 +59,10 @@ FIELDS = {
 }
 # Every item in the model format has every field; a field its section doesn't use is empty.
 # claims: the carried claim ids an item continues, corrects or disputes (spec 069, claim identity); every section.
-ITEM_FIELDS = ("section", "claims", "id", "text", "refs", "issues", "label", "resolution_refs", "why", "earlier_ref",
-               "later_ref") + _ATTRS
-_EMPTY = {"claims": [], "id": "", "text": "", "refs": [], "issues": [], "label": "", "resolution_refs": [], "why": "",
-          "earlier_ref": "", "later_ref": ""}
+ITEM_FIELDS = ("section", "claims", "id", "text", "refs", "issues", "status", "kind", "resolution_basis",
+               "resolution_refs", "why", "earlier_ref", "later_ref") + _ATTRS
+_EMPTY = {"claims": [], "id": "", "text": "", "refs": [], "issues": [], "status": "", "kind": "", "resolution_basis": "",
+          "resolution_refs": [], "why": "", "earlier_ref": "", "later_ref": ""}
 
 
 def _obj(props: dict) -> dict:
@@ -71,7 +74,7 @@ OUTPUT_SCHEMA = _obj({
         "section": {"type": "string", "enum": list(SECTIONS)},
         "claims": REFS,
         "id": S, "text": S, "refs": REFS, "issues": REFS,
-        "label": {"type": "string", "enum": [""] + sorted({v for vs in LABELS.values() for v in vs})},
+        **{k: {"type": "string", "enum": [""] + list(v)} for k, v in CLASS_FIELDS.items()},
         "resolution_refs": REFS, "why": S, "earlier_ref": S, "later_ref": S,
         **{k: {"type": "string", "enum": list(v)} for k, v in ATTR_VALUES.items()},
     })},
@@ -134,15 +137,16 @@ def to_account(data: dict) -> tuple[dict, list[dict]]:
                                     "text": _short(raw.get("text"))})
                     picked = ATTR_DEFAULT[field]
                 item[field] = picked
-            elif field == "label":
-                picked = _pick(value, LABELS[section]) if value else None
+            elif field in CLASS_FIELDS:
+                # Checked on its own field only: another classification field's value never stands in for it.
+                picked = _pick(value, CLASS_FIELDS[field]) if value else None
                 if picked is None:
-                    picked = LABEL_DEFAULT[section]
-                    records.append({"item": n, "section": section, "field": LABEL_FIELD[section],
-                                    "value": _short(value), "reason": f"not a {LABEL_FIELD[section]} for this section"
+                    picked = CLASS_DEFAULT[field]
+                    records.append({"item": n, "section": section, "field": field, "value": _short(value),
+                                    "reason": ("empty" if not value else f"not a {field}")
                                     + (f", set to {picked}" if picked else ", left empty"),
                                     "text": _short(raw.get("text"))})
-                item[LABEL_FIELD[section]] = picked
+                item[field] = picked
             elif field == "text":
                 item[TEXT_FIELD.get(section, "text")] = str(value or "")
             elif field in ("refs", "issues", "resolution_refs"):
@@ -189,8 +193,8 @@ def from_account(account: dict) -> dict:
             out = {"section": section, **copy.deepcopy(_EMPTY), **ATTR_DEFAULT,
                    "claims": list(item.get("claims") or ([item["claim"]] if item.get("claim") else []))}
             for field in FIELDS[section]:
-                if field == "label":
-                    out["label"] = item.get(LABEL_FIELD[section]) or ""
+                if field in CLASS_FIELDS:
+                    out[field] = item.get(field) or ""
                 elif field == "text":
                     out["text"] = item.get(TEXT_FIELD.get(section, "text")) or ""
                 else:

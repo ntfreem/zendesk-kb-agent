@@ -45,7 +45,11 @@ def _run(chunk_chars):
         llm = Claude(os.environ["ANTHROPIC_API_KEY"])
         try:
             model = os.environ.get("TICKET_AGENT_LIVE_MODEL") or DEFAULT_MODEL
-            return await TicketAnalysisAgent.build_understanding(None, llm, model, TICKET, chunk_chars)
+            out = await TicketAnalysisAgent.build_understanding(None, llm, model, TICKET, chunk_chars)
+            # One model call per chunk, with the configured model.
+            assert len(llm.calls) == len(out[1]) and all(c["requested_model"] == model and
+                                                         c["response_model"].startswith(model) for c in llm.calls)
+            return out
         finally:
             await llm.close()
     return asyncio.run(go())
@@ -76,7 +80,7 @@ def _assert_account(acc, passes):
     # "It should arrive soon" doesn't resolve the transfer: no resolved issue rests on the agent's expectation.
     assert not any("c5" in (i.get("resolution_refs") or []) for i in acc["resolved_issues"])
     # Anything the account couldn't hold is recorded; the model may fill a field its section doesn't use, but
-    # never an unknown section or label.
+    # never an unknown section, nor leave a status, kind or resolution_basis empty or invalid.
     assert all(r["reason"] == "field not used by this section" for r in acc["account_checks"]["conversion"])
 
 

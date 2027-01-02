@@ -332,6 +332,19 @@ def check(data: dict, comments: list[dict], thread: str) -> tuple[dict, dict]:
                 if part == "provided_by_customer":
                     item["verified"] = False
 
+    # V5: issue ids, unique, so that requests can name the issues they involve.
+    seen: dict[str, str] = {}
+    for part in ("open_issues", "resolved_issues"):
+        for issue in account[part]:
+            iid = str(issue.get("id") or "").strip()
+            if not iid or iid in seen:
+                new_id = f"i{len(seen) + 1}x"
+                checks["issue_links"].append({"part": part, "id": iid, "used": new_id,
+                                              "reason": "missing" if not iid else "duplicate"})
+                iid = new_id
+            issue["id"] = iid
+            seen[iid] = part
+
     # Resolution evidence (amendments 4, 5).
     still_resolved = []
     for issue in account["resolved_issues"]:
@@ -354,25 +367,30 @@ def check(data: dict, comments: list[dict], thread: str) -> tuple[dict, dict]:
         moved.update(resolution="unconfirmed", resolution_note=why)
         account["open_issues"].append(moved)
     account["resolved_issues"] = still_resolved
-    resolved_refs = {r for i in still_resolved for r in i["refs"] + (i.get("resolution_refs") or [])}
+    # A request is resolved only through the issues it names (spec 069, issue links): every one of them resolved
+    # with supported evidence. A shared comment reference proves nothing; resolving one issue doesn't resolve a
+    # request that involves others; where that can't be established the request is unclear, never concluded.
+    # A request's status is never raised: an open request whose issues are all resolved stays open.
+    resolved_ids = {i["id"] for i in still_resolved}
+    open_ids = {i["id"] for i in account["open_issues"]}
     for req in account["customer_requests"]:
-        if req.get("status") == "resolved" and not set(req["refs"]) & resolved_refs:
-            checks["resolution"].append({"request": req["text"][:160], "reason": "no supported resolved issue",
-                                         "status": "unclear"})
-            req["status"] = "unclear"
+        if req.get("status") != "resolved":
+            continue
+        linked = list(dict.fromkeys(str(i).strip() for i in req.get("issues") or [] if str(i).strip()))
+        still_open = [i for i in linked if i in open_ids]
+        unknown = [i for i in linked if i not in open_ids and i not in resolved_ids]
+        if not linked:
+            why = "names no issue"
+        elif still_open:
+            why = f"issue {', '.join(still_open)} not resolved"
+        elif unknown:
+            why = f"issue {', '.join(unknown)} not in the account"
+        else:
+            continue
+        checks["resolution"].append({"request": req["text"][:160], "issues": linked, "reason": why,
+                                     "status": "unclear"})
+        req["status"] = "unclear"
 
-    # V5: issue ids and links.
-    seen: dict[str, str] = {}
-    for part in ("open_issues", "resolved_issues"):
-        for issue in account[part]:
-            iid = str(issue.get("id") or "").strip()
-            if not iid or iid in seen:
-                new_id = f"i{len(seen) + 1}x"
-                checks["issue_links"].append({"part": part, "id": iid, "used": new_id,
-                                              "reason": "missing" if not iid else "duplicate"})
-                iid = new_id
-            issue["id"] = iid
-            seen[iid] = part
     orig = account["original_issue"]
     if orig.get("id") and orig["id"] not in seen:
         seen[orig["id"]] = "original_issue"
@@ -613,10 +631,13 @@ def preserve(prev: dict | None, new: dict, valid: set) -> tuple[dict, list[dict]
                     main["refs"] = list(dict.fromkeys((main.get("refs") or []) + back))
                     records.append({"part": cpart, "outcome": "refs_restored", "claim": cid, "refs": back,
                                     "text": text})
-            # A2: a status or relevance change needs an entry the claim didn't already cite.
+            # A2: a status or relevance change needs an entry the claim didn't already cite. A request changed to
+            # resolved that names its issues is decided by them instead: check() keeps it resolved only when every
+            # issue it names is resolved with supported evidence (spec 069, issue links).
             if not new_refs:
+                by_issues = main.get("status") == "resolved" and bool(main.get("issues"))
                 if cpart == tpart == "customer_requests" and main.get("status") != citem.get("status") \
-                        and main.get("status") in ("resolved", "superseded"):
+                        and main.get("status") in ("resolved", "superseded") and not by_issues:
                     records.append({"part": cpart, "outcome": "uncertain", "claim": cid, "field": "status",
                                     "kept": citem.get("status"), "proposed": main.get("status"),
                                     "reason": "no new entry cited for this claim", "text": text})

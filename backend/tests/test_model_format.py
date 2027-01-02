@@ -94,11 +94,16 @@ def test_sections_cover_the_account():
     for section, fields in model_format.FIELDS.items():
         props = prompts.ACCOUNT_SCHEMA["properties"][section]
         props = props["items"]["properties"] if props["type"] == "array" else props["properties"]
-        mapped = {model_format.LABEL_FIELD.get(section) if f == "label" else
-                  model_format.TEXT_FIELD.get(section, "text") if f == "text" else f for f in fields}
+        mapped = {model_format.TEXT_FIELD.get(section, "text") if f == "text" else f for f in fields}
         assert mapped | ({"verified"} if section == "provided_by_customer" else set()) == set(props), section
-        if section in model_format.LABEL_FIELD:
-            assert set(model_format.LABELS[section]) == set(props[model_format.LABEL_FIELD[section]]["enum"])
+    # Each classification is its own field, used by one section, with exactly that section's values.
+    for field, section in model_format.CLASS_SECTION.items():
+        assert [s for s, fields in model_format.FIELDS.items() if field in fields] == [section]
+        enum = prompts.ACCOUNT_SCHEMA["properties"][section]["items"]["properties"][field]["enum"]
+        assert set(model_format.CLASS_FIELDS[field]) == set(enum)
+        assert model_format.OUTPUT_SCHEMA["properties"]["items"]["items"]["properties"][field]["enum"] == \
+            [""] + list(model_format.CLASS_FIELDS[field])
+    assert "label" not in model_format.OUTPUT_SCHEMA["properties"]["items"]["items"]["properties"]
 
 
 # ── The conversion preserves all required information ──
@@ -158,7 +163,7 @@ def test_enum_capitalisation_is_accepted():
     acc, records = model_format.to_account(_one("Open_Issues", id="i1", said_by="Customer",
                                                 verification="Stated", relevance="Current"))
     assert records == [] and acc["open_issues"][0]["said_by"] == "customer"
-    acc, records = model_format.to_account(_one("customer_requests", label="Open"))
+    acc, records = model_format.to_account(_one("customer_requests", status="Open"))
     assert records == [] and acc["customer_requests"][0]["status"] == "open"
 
 
@@ -168,13 +173,28 @@ def test_unknown_section_is_kept_as_unsupported_and_recorded():
     assert records[0]["reason"].startswith("unknown section") and records[0]["section"] == "next_steps"
 
 
-def test_invalid_labels_claim_nothing_and_are_recorded():
-    acc, records = model_format.to_account(_one("customer_requests", label="date"))
+def test_each_classification_is_validated_on_its_own_field():
+    """Spec 069, separate fields: a value is read only from its own field and checked against its own values."""
+    acc, records = model_format.to_account(_one("customer_requests", status="date"))
     assert acc["customer_requests"][0]["status"] == "unclear" and records[0]["field"] == "status"
-    acc, records = model_format.to_account(_one("key_facts", label="open"))
+    acc, records = model_format.to_account(_one("key_facts", kind="open"))
     assert acc["key_facts"][0]["kind"] == "detail" and records[0]["field"] == "kind"
+    # An empty classification claims nothing and is recorded as empty.
+    acc, records = model_format.to_account(_one("customer_requests"))
+    assert acc["customer_requests"][0]["status"] == "unclear" and records[0]["reason"] == "empty, set to unclear"
+    # Another section's field never stands in: a request status written on a resolved issue is recorded as a
+    # field that section doesn't use, and the issue's own (empty) basis is what counts.
+    acc, records = model_format.to_account(_one("resolved_issues", id="i1", status="resolved",
+                                                resolution_refs=["c2"]))
+    assert acc["resolved_issues"][0]["resolution_basis"] == "" and "status" not in acc["resolved_issues"][0]
+    assert {(r["field"], r["reason"]) for r in records} == {("resolution_basis", "empty, left empty"),
+                                                           ("status", "field not used by this section")}
+    acc, records = model_format.to_account(_one("key_facts", kind="amount", status="open",
+                                                resolution_basis="customer_confirmed"))
+    assert acc["key_facts"][0]["kind"] == "amount"
+    assert {r["field"] for r in records} == {"status", "resolution_basis"}
     # A resolution with no valid basis stays open as unconfirmed once checked.
-    acc, records = model_format.to_account(_one("resolved_issues", id="i1", label="", resolution_refs=["c2"]))
+    acc, records = model_format.to_account(_one("resolved_issues", id="i1", resolution_refs=["c2"]))
     assert acc["resolved_issues"][0]["resolution_basis"] == "" and records[0]["field"] == "resolution_basis"
     t = ticket(comment(1, "It fails."), comment(2, "Fixed it.", AGENT, role="agent"))
     checked, checks = run_check(t, acc)
@@ -182,14 +202,14 @@ def test_invalid_labels_claim_nothing_and_are_recorded():
 
 
 def test_unknown_attribute_values_are_defaulted_and_recorded():
-    acc, records = model_format.to_account(_one("key_facts", label="detail", said_by="the bank"))
+    acc, records = model_format.to_account(_one("key_facts", kind="detail", said_by="the bank"))
     assert acc["key_facts"][0]["said_by"] == "unknown"
     assert records == [{"item": 0, "section": "key_facts", "field": "said_by", "value": "the bank",
                         "reason": "unknown value, set to unknown", "text": "something"}]
 
 
 def test_fields_a_section_does_not_use_are_recorded():
-    acc, records = model_format.to_account(_one("key_facts", label="detail", why="because", id="i9",
+    acc, records = model_format.to_account(_one("key_facts", kind="detail", why="because", id="i9",
                                                 resolution_refs=["c2"], earlier_ref="c1"))
     assert {r["field"] for r in records} == {"why", "id", "resolution_refs", "earlier_ref"}
     assert all(r["reason"] == "field not used by this section" for r in records)
@@ -255,6 +275,7 @@ def test_conversion_records_from_every_chunk_reach_account_checks():
 
 
 def test_prompt_describes_the_format():
-    for word in ("items", "section", "label", "resolution_refs", "earlier_ref", "missing_information"):
+    for word in ("items", "section", "status", "kind", "resolution_basis", "resolution_refs", "earlier_ref",
+                 "missing_information", "every issue it involves"):
         assert word in prompts.UNDERSTANDING_SYSTEM
     assert "verified is true only" not in prompts.UNDERSTANDING_SYSTEM  # derived in code now
