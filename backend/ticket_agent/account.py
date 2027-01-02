@@ -26,7 +26,7 @@ ISSUE_PARTS = ("original_issue", "open_issues", "resolved_issues")
 TEXT_KEY = {"key_facts": "fact", "provided_by_customer": "item"}
 # Added by code; stripped before the account goes back to the model (chunks) or to the unchanged draft step.
 DERIVED = ("sources", "origin", "temporal", "dates", "identifier_issues", "restored", "resolution",
-           "resolution_note")
+           "resolution_note", "previous", "restored_note")
 # What each list held before spec 069: the suggested-solution draft keeps receiving exactly this shape.
 LEGACY = {"customer_requests": ("text", "refs", "status"), "resolved_issues": ("text", "refs"),
           "unverified": ("text", "refs"), "key_facts": ("fact", "refs", "kind"),
@@ -166,11 +166,23 @@ def model_view(account: dict) -> dict:
     """The account as the model writes it: code-derived fields and checks removed (carried to the next chunk)."""
     out = {k: copy.deepcopy(v) for k, v in account.items() if k not in ("participants", "account_checks",
                                                                          "extensions")}
-    for part in LISTS + SINGLES:
-        items = out[part] if part in LISTS else [out[part]]
+    for part in LISTS + SINGLES + ("corrections",):
+        items = [out[part]] if part in SINGLES else out[part]
         for item in items:
             for key in DERIVED:
                 item.pop(key, None)
+    return out
+
+
+def summary_view(account: dict) -> dict:
+    """The account as the summary reads it: no code checks, and no claim ids or earlier wording (spec 069, claim
+    identity), so neither can appear in a customer-facing text or be presented as current."""
+    out = {k: copy.deepcopy(v) for k, v in account.items() if k != "account_checks"}
+    for part in LISTS + SINGLES + ("corrections",):
+        items = [out.get(part) or {}] if part in SINGLES else out.get(part) or []
+        for item in items:
+            item.pop("claim", None)
+            item.pop("previous", None)
     return out
 
 
@@ -215,6 +227,8 @@ def _text(part: str, item: dict) -> str:
 def check(data: dict, comments: list[dict], thread: str) -> tuple[dict, dict]:
     """The model's account, completed and checked. Returns (account, checks)."""
     account = normalize_shape(data)
+    for _, item in _claim_items(account):
+        item.pop("claims", None)  # links to carried claims are resolved by preserve()
     meta = {c["ref"]: entry_meta(c) for c in comments}
     valid = set(meta)
     checks = {k: [] for k in ("invalid_refs", "pseudo_refs", "identifiers", "attribution", "verification",
@@ -254,6 +268,8 @@ def check(data: dict, comments: list[dict], thread: str) -> tuple[dict, dict]:
         for tok in dict.fromkeys(_PSEUDO_REF.findall(text or "")):
             if tok not in valid:
                 checks["pseudo_refs"].append({"part": part, "token": tok, "text": text[:160]})
+        for tok in dict.fromkeys(_CLAIM_ID.findall(text or "")):
+            checks["pseudo_refs"].append({"part": part, "token": tok, "kind": "claim id", "text": text[:160]})
     for part, item in _items(account):
         scan(part, _text(part, item))
     scan("current_issue", current["text"])
@@ -398,7 +414,14 @@ def check(data: dict, comments: list[dict], thread: str) -> tuple[dict, dict]:
                 for field in ("refs", "issues", "resolution_refs", "sources", "dates"):
                     if field in item or field in keep:
                         keep[field] = list(dict.fromkeys((keep.get(field) or []) + (item.get(field) or [])))
-                checks["merged"].append({"part": part, "text": key[:160]})
+                # Claim identity: the first id is kept; the other claim stays recoverable under previous.
+                if item.get("claim") or item.get("previous"):
+                    keep.setdefault("previous", []).extend(
+                        (item.get("previous") or []) + ([_entry(part, item, item["claim"])] if item.get("claim")
+                                                        else []))
+                checks["merged"].append({"part": part, "text": key[:160],
+                                         **({"claim": item["claim"], "into": keep.get("claim")}
+                                            if item.get("claim") else {})})
                 continue
             merged[key] = item
             out.append(item)
@@ -411,6 +434,7 @@ def check(data: dict, comments: list[dict], thread: str) -> tuple[dict, dict]:
         if found:
             checks["gendered_language"].append({"part": part, "words": found, "text": _text(part, item)[:160]})
 
+    assign_claims(account)
     account["participants"] = participants(comments)
     account["extensions"] = {"needs_destination_address": bool(account.get("needs_destination_address"))}
     return account, checks
@@ -429,67 +453,203 @@ def _refs_of(part: str, item: dict) -> set:
     return set(item.get("refs") or [])
 
 
-def _legitimate(part, item, refs, corrected, superseded, resolved, conflicted) -> str | None:
-    """Why a carried item may be absent from the new account, by what kind of item it is; None: it was lost."""
-    if part == "corrections":
-        return "re-corrected by a later correction" if item.get("earlier_ref") in corrected else None
-    if refs & corrected:
-        return "corrected by a later entry"
-    if part in ("open_issues", "customer_requests", "resolved_issues") and refs & (superseded | resolved):
-        return "superseded or resolved"
-    if part in ("key_facts", "unverified", "provided_by_customer") and refs & conflicted:
-        return "cited by a conflict"
-    return None
+CLAIM_PARTS = SINGLES + LISTS + ("corrections",)
+_CLAIM_ID = re.compile(r"\bk\d{1,5}\b")
+# Items that replace or dispute a claim they list, rather than continue it.
+_CHANGERS = ("corrections", "conflicts")
 
 
-def preserve(prev: dict, new: dict, valid: set) -> tuple[dict, list[dict]]:
-    """The next chunk's account with nothing lost by accident. A carried item missing from the new account is
-    restored unless the new account shows it legitimately changed (corrected, superseded, resolved, or cited by a
-    conflict). Both outcomes are recorded."""
-    new = normalize_shape(new)
-    records = []
-    all_text = " ".join(_text(p, i) for p, i in _items(new)) + " " + " ".join(
-        c.get("text", "") for c in new["corrections"]) + " " + new["current_issue"].get("text", "")
-    corrected = {c.get("earlier_ref") for c in new["corrections"] if c.get("earlier_ref")}
-    superseded = {r for req in new["customer_requests"] if req.get("status") in ("superseded", "resolved")
-                  for r in req["refs"]}
-    resolved = {r for i in new["resolved_issues"] for r in i["refs"]}
-    conflicted = {r for c in new["conflicts"] for r in c["refs"]}
-    for part in SUCCESSORS:
-        for item in prev.get(part) or []:
-            refs = _refs_of(part, item)
-            body = _text(part, item) if part != "corrections" else item.get("text", "")
-            ids = identifiers(body, valid)
-            missing = [v for v in ids if v not in all_text]
-            shares = any(refs & _refs_of(p, other) for p in SUCCESSORS[part] for other in new.get(p) or [])
-            text = body[:160]
-            if shares and not missing:
-                continue
-            if shares:
-                # Still covered (for example an open issue now resolved), but its identifiers were dropped: they are
-                # kept as a restored key fact, so the item itself isn't reopened or duplicated.
-                records.append({"part": part, "outcome": "lost", "reason": "identifiers dropped: "
-                                + ", ".join(missing), "text": text, "restored_as": "key_facts"})
-                new["key_facts"].append({"fact": body, "refs": sorted(refs), "kind": "identifier",
-                                         "said_by": item.get("said_by", "unknown"),
-                                         "verification": item.get("verification", "stated"),
-                                         "relevance": item.get("relevance", "current"),
-                                         "issues": list(item.get("issues") or ([item["id"]] if item.get("id")
-                                                                               else [])),
-                                         "restored": True})
-                continue
-            reason = _legitimate(part, item, refs, corrected, superseded, resolved, conflicted)
-            if reason and not missing:
-                records.append({"part": part, "outcome": "changed", "reason": reason, "text": text})
-                continue
-            records.append({"part": part, "outcome": "lost", "text": text,
-                            "reason": "no later item covers it" if not reason else
-                            f"{reason}, but identifiers dropped: {', '.join(missing)}"})
-            new[part].append({**copy.deepcopy(item), "restored": True})
+def _claim_items(account: dict):
+    """(part, item) for every item that is a claim: non-empty singles, every list item, corrections."""
     for part in SINGLES:
-        if (prev.get(part) or {}).get("text") and not new[part].get("text"):
-            records.append({"part": part, "outcome": "lost", "reason": "emptied", "text": prev[part]["text"][:160]})
-            new[part] = {**copy.deepcopy(prev[part]), "restored": True}
+        item = account.get(part) or {}
+        if item.get("text") or item.get("refs") or item.get("claim"):
+            yield part, item
+    for part in LISTS + ("corrections",):
+        for item in account.get(part) or []:
+            yield part, item
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text or "").casefold().split())
+
+
+def _body(part: str, item: dict) -> str:
+    return (item.get("text", "") if part == "corrections" else _text(part, item)).strip()
+
+
+def _successors(part: str) -> tuple:
+    return SUCCESSORS.get(part, (part,))
+
+
+def assign_claims(account: dict) -> None:
+    """Spec 069: every claim gets a stable id, k1, k2, ... in order of first appearance; ids already used (kept on an
+    item or under its previous) are never reused."""
+    used = [int(c[1:]) for _, item in _claim_items(account)
+            for c in [item.get("claim")] + [p.get("claim") for p in item.get("previous") or []]
+            if isinstance(c, str) and re.fullmatch(r"k\d+", c)]
+    n = max(used, default=0)
+    for _, item in _claim_items(account):
+        if not item.get("claim"):
+            n += 1
+            item["claim"] = f"k{n}"
+
+
+def _entry(part: str, item: dict, cid: str) -> dict:
+    """A carried claim's own content and evidence, kept under previous (amendment A1)."""
+    return {"claim": cid, "part": part, "text": _body(part, item), "refs": sorted(_refs_of(part, item))}
+
+
+def _shared_note(refs: set, new: dict) -> str | None:
+    """Entries of the new account that cite one of a lost claim's comments. Recorded as uncertainty only: a shared
+    comment never changes the claim (amendment A2)."""
+    cites = []
+    for c in new["corrections"]:
+        if c.get("earlier_ref") in refs:
+            cites.append("a correction")
+    if any(set(r["refs"]) & refs for r in new["customer_requests"] if r.get("status") in ("superseded", "resolved")):
+        cites.append("a superseded or resolved request")
+    if any(set(i["refs"]) & refs for i in new["resolved_issues"]):
+        cites.append("a resolved issue")
+    if any(set(c["refs"]) & refs for c in new["conflicts"]):
+        cites.append("a conflict")
+    if not cites:
+        return None
+    return (f"{', '.join(dict.fromkeys(cites))} in the later account cites the same comment; whether it affects this "
+            "claim isn't established")
+
+
+def preserve(prev: dict | None, new: dict, valid: set) -> tuple[dict, list[dict]]:
+    """The next chunk's account with nothing lost by accident, decided by claim id (spec 069, claim identity).
+
+    A carried claim is continued when an item lists its id in claims (or, failing that, has identical text in a
+    section it may move to); changed when only a corrections or conflicts item lists it; lost otherwise, and then
+    restored unchanged. A shared comment reference proves nothing either way. Every outcome is recorded."""
+    new = normalize_shape(new)
+    records: list[dict] = []
+    new_items = list(_claim_items(new))
+    links = [(part, item, list(dict.fromkeys(item.pop("claims", None) or []))) for part, item in new_items]
+    carried = {item["claim"]: (part, item) for part, item in _claim_items(prev or {}) if item.get("claim")}
+
+    continuing: dict[str, list] = {}
+    changers: dict[str, tuple] = {}
+    linked: set[int] = set()
+    for part, item, cids in links:
+        for cid in cids:
+            if cid not in carried:
+                records.append({"part": part, "outcome": "unknown_claim", "claim": cid,
+                                "reason": "claim id not carried", "text": _body(part, item)[:160]})
+                continue
+            cpart = carried[cid][0]
+            if part in _CHANGERS and part not in _successors(cpart):
+                changers.setdefault(cid, (part, item))
+                continue
+            continuing.setdefault(cid, []).append((part, item))
+            linked.add(id(item))
+            if part not in _successors(cpart):
+                records.append({"part": cpart, "outcome": "moved", "claim": cid, "to": part,
+                                "text": _body(part, item)[:160]})
+    # A single section has one slot: its new item continues the carried one.
+    for part in SINGLES:
+        old = (prev or {}).get(part) or {}
+        cid = old.get("claim")
+        if cid in carried and cid not in continuing and (new[part].get("text") or new[part].get("refs")):
+            continuing[cid] = [(part, new[part])]
+            linked.add(id(new[part]))
+    # Fallback: identical text in a section the claim may move to continues it.
+    for cid, (cpart, citem) in carried.items():
+        if cid in continuing or cid in changers:
+            continue
+        key = _norm(_body(cpart, citem))
+        for part, item, _ in links:
+            if id(item) not in linked and part in _successors(cpart) and key and _norm(_body(part, item)) == key:
+                continuing[cid] = [(part, item)]
+                linked.add(id(item))
+                records.append({"part": cpart, "outcome": "kept", "claim": cid, "reason": "matched by text",
+                                "text": key[:160]})
+                break
+
+    all_text = " ".join(_body(p, i) for p, i in _claim_items(new)) + " " + new["current_issue"].get("text", "")
+    for cid, (cpart, citem) in carried.items():
+        refs = _refs_of(cpart, citem)
+        body = _body(cpart, citem)
+        text = body[:160]
+        history = copy.deepcopy(citem.get("previous") or [])
+        entry = _entry(cpart, citem, cid)
+        missing = [v for v in identifiers(body, valid) if v not in all_text]
+
+        def keep_identifiers(outcome_reason):
+            # Identifiers no item's current text holds are kept as a restored key fact.
+            records.append({"part": cpart, "outcome": "lost", "claim": cid, "text": text,
+                            "reason": outcome_reason + ": " + ", ".join(missing), "restored_as": "key_facts"})
+            new["key_facts"].append({"fact": body, "refs": sorted(refs), "kind": "identifier",
+                                     "said_by": citem.get("said_by", "unknown"),
+                                     "verification": citem.get("verification", "stated"),
+                                     "relevance": citem.get("relevance", "current"),
+                                     "issues": list(citem.get("issues") or ([citem["id"]] if citem.get("id") else [])),
+                                     "restored": True})
+
+        if cid in continuing:
+            targets = continuing[cid]
+            tpart, main = targets[0]
+            new_refs = _refs_of(tpart, main) - refs
+            if main.get("claim"):  # it already continues another claim: combined
+                main.setdefault("previous", []).extend(history + [entry])
+                records.append({"part": cpart, "outcome": "consolidated", "claim": cid, "into": main["claim"],
+                                "text": text})
+            else:
+                main["claim"] = cid
+                if _norm(_body(tpart, main)) != _norm(body):
+                    main.setdefault("previous", []).extend(history + [entry])
+                    records.append({"part": cpart, "outcome": "kept", "claim": cid, "reason": "reworded, "
+                                    "earlier text kept under previous", "text": text})
+                elif history:
+                    main.setdefault("previous", []).extend(history)
+            # Evidence: comments no continuing item still cites go back on the first.
+            if tpart != "corrections":
+                have = set().union(*(_refs_of(p, i) for p, i in targets))
+                back = sorted(refs - have)
+                if back:
+                    main["refs"] = list(dict.fromkeys((main.get("refs") or []) + back))
+                    records.append({"part": cpart, "outcome": "refs_restored", "claim": cid, "refs": back,
+                                    "text": text})
+            # A2: a status or relevance change needs an entry the claim didn't already cite.
+            if not new_refs:
+                if cpart == tpart == "customer_requests" and main.get("status") != citem.get("status") \
+                        and main.get("status") in ("resolved", "superseded"):
+                    records.append({"part": cpart, "outcome": "uncertain", "claim": cid, "field": "status",
+                                    "kept": citem.get("status"), "proposed": main.get("status"),
+                                    "reason": "no new entry cited for this claim", "text": text})
+                    main["status"] = citem.get("status")
+                if citem.get("relevance") == "current" and main.get("relevance") == "background":
+                    records.append({"part": cpart, "outcome": "uncertain", "claim": cid, "field": "relevance",
+                                    "kept": "current", "proposed": "background",
+                                    "reason": "no new entry cited for this claim", "text": text})
+                    main["relevance"] = "current"
+            if missing:
+                keep_identifiers("identifiers dropped")
+            continue
+
+        if cid in changers:
+            ppart, pitem = changers[cid]
+            pitem.setdefault("previous", []).extend(history + [entry])
+            records.append({"part": cpart, "outcome": "changed", "claim": cid,
+                            "reason": "corrected by a later correction" if ppart == "corrections"
+                            else "disputed by a conflict", "text": text})
+            if missing:
+                keep_identifiers("changed, but identifiers dropped")
+            continue
+
+        restored = {**copy.deepcopy(citem), "restored": True}
+        note = _shared_note(refs, new)
+        if note:
+            restored["restored_note"] = note
+        records.append({"part": cpart, "outcome": "lost", "claim": cid, "reason": "no later item continues it",
+                        "text": text, **({"note": note} if note else {})})
+        if cpart in SINGLES:
+            new[cpart] = restored
+        else:
+            new[cpart].append(restored)
     return new, records
 
 

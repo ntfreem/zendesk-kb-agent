@@ -55,9 +55,10 @@ FIELDS = {
     "missing_information": ("text", "why", "refs", "issues"),
 }
 # Every item in the model format has every field; a field its section doesn't use is empty.
-ITEM_FIELDS = ("section", "id", "text", "refs", "issues", "label", "resolution_refs", "why", "earlier_ref",
+# claims: the carried claim ids an item continues, corrects or disputes (spec 069, claim identity); every section.
+ITEM_FIELDS = ("section", "claims", "id", "text", "refs", "issues", "label", "resolution_refs", "why", "earlier_ref",
                "later_ref") + _ATTRS
-_EMPTY = {"id": "", "text": "", "refs": [], "issues": [], "label": "", "resolution_refs": [], "why": "",
+_EMPTY = {"claims": [], "id": "", "text": "", "refs": [], "issues": [], "label": "", "resolution_refs": [], "why": "",
           "earlier_ref": "", "later_ref": ""}
 
 
@@ -68,6 +69,7 @@ def _obj(props: dict) -> dict:
 OUTPUT_SCHEMA = _obj({
     "items": {"type": "array", "items": _obj({
         "section": {"type": "string", "enum": list(SECTIONS)},
+        "claims": REFS,
         "id": S, "text": S, "refs": REFS, "issues": REFS,
         "label": {"type": "string", "enum": [""] + sorted({v for vs in LABELS.values() for v in vs})},
         "resolution_refs": REFS, "why": S, "earlier_ref": S, "later_ref": S,
@@ -149,7 +151,7 @@ def to_account(data: dict) -> tuple[dict, list[dict]]:
                 item[field] = str(value or "")
         # A value in a field this section doesn't use is recorded, not dropped unseen.
         for field in ITEM_FIELDS:
-            if field in ("section",) or field in FIELDS[section] or field in ATTR_VALUES:
+            if field in ("section", "claims") or field in FIELDS[section] or field in ATTR_VALUES:
                 continue
             value = raw.get(field)
             if field == "refs" and section == "corrections":
@@ -157,6 +159,9 @@ def to_account(data: dict) -> tuple[dict, list[dict]]:
             if value:
                 records.append({"item": n, "section": section, "field": field, "value": _short(value),
                                 "reason": "field not used by this section", "text": _short(raw.get("text"))})
+        # Links to carried claims, resolved by account.preserve(); the account itself keeps one claim id per item.
+        if _strs(raw.get("claims")):
+            item["claims"] = _strs(raw.get("claims"))
         if section == "provided_by_customer":
             item["verified"] = item["verification"] in ("reported_checked", "established")
         if section in SINGLES:
@@ -181,7 +186,8 @@ def from_account(account: dict) -> dict:
                 continue
             if section in SINGLES and not (item.get("text") or item.get("refs")):
                 continue  # an empty single is simply absent
-            out = {"section": section, **copy.deepcopy(_EMPTY), **ATTR_DEFAULT}
+            out = {"section": section, **copy.deepcopy(_EMPTY), **ATTR_DEFAULT,
+                   "claims": list(item.get("claims") or ([item["claim"]] if item.get("claim") else []))}
             for field in FIELDS[section]:
                 if field == "label":
                     out["label"] = item.get(LABEL_FIELD[section]) or ""

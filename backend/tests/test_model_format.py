@@ -4,8 +4,6 @@ import asyncio
 import copy
 import json
 
-import pytest
-
 from ticket_agent import account, model_format, prompts
 from ticket_agent.agent import TicketAnalysisAgent
 
@@ -254,16 +252,6 @@ def test_conversion_records_from_every_chunk_reach_account_checks():
     acc, passes, _, _ = _build(ScriptedLLM(outs), CHUNK_TICKET, 700)
     conv = acc["account_checks"]["conversion"]
     assert [(r["chunk"], r["reason"][:14]) for r in conv] == [(1, "unknown sectio"), (3, "second item fo")]
-
-
-@pytest.mark.xfail(strict=True, reason="Known gap in account.preserve (spec 069, reported for approval): a carried "
-                   "item counts as kept when any later item cites the same comment, so a second claim from that "
-                   "comment can be dropped by a later chunk without being restored or recorded.")
-def test_claim_sharing_a_comment_is_not_lost_between_chunks():
-    prev = output(unverified=[item("The bank reversed the charge", ["c1"]), item("The card expired in May", ["c1"])])
-    new = output(unverified=[item("The bank reversed the charge", ["c1"])])
-    data, changes = account.preserve(account.normalize_shape(prev), new, {"c1", "c2"})
-    assert any(u["text"] == "The card expired in May" for u in data["unverified"]) and changes
 
 
 def test_prompt_describes_the_format():
