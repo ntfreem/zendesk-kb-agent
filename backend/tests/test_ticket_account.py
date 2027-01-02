@@ -384,8 +384,8 @@ def test_at14_resolution_evidence():
              "resolution_refs": ["c3"]},
             {**issue("i3", "Refund sent", ["c5"]), "resolution_basis": "customer_confirmed",
              "resolution_refs": ["c2"]}],
-        customer_requests=[{**item("Fix login", ["c1", "c4"]), "status": "resolved"},
-                           {**item("Refund REF12345678", ["c5"]), "status": "resolved"}],
+        customer_requests=[{**item("Fix login", ["c1", "c4"]), "issues": ["i1"], "status": "resolved"},
+                           {**item("Refund REF12345678", ["c5"]), "issues": ["i3"], "status": "resolved"}],
         current_issue={"text": "", "refs": [], "has_open_issue": False}))
     assert [i["id"] for i in acc["resolved_issues"]] == ["i1"]
     unconfirmed = {i["id"]: i for i in acc["open_issues"]}
@@ -437,3 +437,91 @@ def test_issue_signature_compares_runs():
     report = account.consistency([one, two, three])
     assert not report["consistent"] and report["counts"] == [(1, 1), (1, 1), (1, 0)]
     assert {d["ref"] for d in report["disagreements"]} == {"c1", "c2"}
+
+
+# ── Spec 069, issue links: a request is resolved only through the issues it names ──
+
+def _links_ticket():
+    return ticket(comment(1, "The reset email never arrives and my 2FA code is rejected. I need my account back."),
+                  comment(2, "I sent the reset link manually.", AGENT, role="agent", day=2),
+                  comment(3, "Got the reset email and changed my password, thanks. 2FA still rejected.", day=3))
+
+
+def _links_output(requests, i2=None):
+    i1 = {**issue("i1", "Reset email not arriving", ["c1", "c3"]), "resolution_basis": "customer_confirmed",
+          "resolution_refs": ["c3"]}
+    i2 = i2 or issue("i2", "2FA code rejected", ["c1", "c3"])
+    resolved = [i1] + ([i2] if i2.get("resolution_basis") else [])
+    return output(open_issues=[] if i2.get("resolution_basis") else [i2], resolved_issues=resolved,
+                  customer_requests=requests,
+                  current_issue={"text": "2FA code rejected", "refs": ["c3"],
+                                 "has_open_issue": not i2.get("resolution_basis")})
+
+
+def test_resolving_one_issue_does_not_resolve_a_request_involving_others():
+    acc, checks = run_check(_links_ticket(), _links_output([
+        {**item("Get my account back", ["c1", "c3"], issues=["i1", "i2"]), "status": "resolved"},
+        {**item("Send the reset email", ["c1"], issues=["i1"]), "status": "resolved"}]))
+    assert [r["status"] for r in acc["customer_requests"]] == ["unclear", "resolved"]
+    rec = [r for r in checks["resolution"] if "request" in r]
+    assert rec == [{"request": "Get my account back", "issues": ["i1", "i2"], "reason": "issue i2 not resolved",
+                    "status": "unclear"}]
+
+
+def test_a_request_is_resolved_when_every_issue_it_names_is():
+    i2 = {**issue("i2", "2FA code rejected", ["c1", "c3"]), "resolution_basis": "customer_confirmed",
+          "resolution_refs": ["c3"]}
+    acc, checks = run_check(_links_ticket(), _links_output(
+        [{**item("Get my account back", ["c1", "c3"], issues=["i1", "i2"]), "status": "resolved"}], i2=i2))
+    assert acc["customer_requests"][0]["status"] == "resolved" and not [r for r in checks["resolution"]
+                                                                        if "request" in r]
+
+
+def test_a_shared_comment_never_resolves_a_request():
+    """The request cites c3, which resolves i1, but names no issue: that proves nothing, so it is unclear."""
+    acc, checks = run_check(_links_ticket(), _links_output(
+        [{**item("Get my account back", ["c1", "c3"]), "status": "resolved"}]))
+    assert acc["customer_requests"][0]["status"] == "unclear"
+    assert [r["reason"] for r in checks["resolution"] if "request" in r] == ["names no issue"]
+
+
+def test_unsupported_or_unknown_issues_keep_the_request_unclear():
+    # i2 claimed resolved on a proposed fix only: it goes back to open as unconfirmed, and so the request is unclear.
+    i2 = {**issue("i2", "2FA code rejected", ["c1", "c2"]), "resolution_basis": "customer_confirmed",
+          "resolution_refs": ["c2"]}
+    acc, checks = run_check(_links_ticket(), _links_output(
+        [{**item("Get my account back", ["c1", "c3"], issues=["i1", "i2"]), "status": "resolved"},
+         {**item("Close my old account", ["c1"], issues=["i9"]), "status": "resolved"}], i2=i2))
+    assert [r["status"] for r in acc["customer_requests"]] == ["unclear", "unclear"]
+    assert [r["reason"] for r in checks["resolution"] if "request" in r] == \
+        ["issue i2 not resolved", "issue i9 not in the account"]
+    assert acc["open_issues"][0]["resolution"] == "unconfirmed"
+
+
+def test_a_request_status_is_never_raised_by_its_issues():
+    i2 = {**issue("i2", "2FA code rejected", ["c1", "c3"]), "resolution_basis": "customer_confirmed",
+          "resolution_refs": ["c3"]}
+    acc, checks = run_check(_links_ticket(), _links_output(
+        [{**item("Get my account back", ["c1", "c3"], issues=["i1", "i2"]), "status": "open"},
+         {**item("Explain why 2FA failed", ["c3"], issues=["i2"]), "status": "unclear"}], i2=i2))
+    assert [r["status"] for r in acc["customer_requests"]] == ["open", "unclear"]
+
+
+def test_a_continued_request_is_resolved_by_its_issues_not_by_a_new_comment():
+    """Across chunks: A2 keeps a request's old status unless it cites a new entry; a request that names its issues
+    is decided by them instead, so it is resolved only when every one of them is."""
+    prev = {**copy.deepcopy(prompts.EMPTY_UNDERSTANDING),
+            "open_issues": [issue("i1", "Reset email not arriving", ["c1"]), issue("i2", "2FA code rejected", ["c1"])],
+            "customer_requests": [{**item("Get my account back", ["c1"], issues=["i1", "i2"]), "status": "open"},
+                                  {**item("Send the reset email", ["c1"], issues=["i1"]), "status": "open"}]}
+    account.assign_claims(prev)
+    k_all, k_one = (r["claim"] for r in prev["customer_requests"])
+    new = _links_output([
+        {**item("Get my account back", ["c1"], issues=["i1", "i2"]), "status": "resolved", "claims": [k_all]},
+        {**item("Send the reset email", ["c1"], issues=["i1"]), "status": "resolved", "claims": [k_one]}])
+    new["open_issues"][0]["claims"] = [prev["open_issues"][1]["claim"]]
+    new["resolved_issues"][0]["claims"] = [prev["open_issues"][0]["claim"]]
+    merged, records = account.preserve(prev, new, {"c1", "c2", "c3"})
+    assert not [r for r in records if r.get("field") == "status"]  # not blocked by A2: the issues decide
+    acc, checks = run_check(_links_ticket(), merged)
+    assert [r["status"] for r in acc["customer_requests"]] == ["unclear", "resolved"]

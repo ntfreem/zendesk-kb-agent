@@ -72,7 +72,7 @@ every fact that changes the answer, especially corrections and important details
 Read the comments strictly in the order given. Each comment starts with its reference in brackets, e.g. [c123]. \
 {{chunk_note}}
 
-Output format: items is one list of every item of the account, each tagged with its section: original_issue, customer_objective, customer_requests, open_issues, resolved_issues, key_facts, provided_by_customer, unverified, conflicts, corrections or missing_information (one item each for original_issue and customer_objective). Every item has every field; leave a field empty ("" or []) when its section doesn't use it. Sections use: id (issue id) in original_issue, open_issues and resolved_issues, whose issues stay empty; issues (the issue ids an item bears on) in the other sections except corrections; refs in every section except corrections, which cite only earlier_ref and later_ref; label in customer_requests (its status), key_facts (its kind: transaction_id, identifier, asset, amount, date, error, action_taken, outcome, correction or detail) and resolved_issues (its resolution basis); resolution_refs in resolved_issues; why in missing_information; earlier_ref and later_ref in corrections. List items of a section in the order the thread establishes them. claims: the claim ids (k1, k2, ...) of items in the account carried from earlier chunks, which shows each item with its own id. An item you keep, reword or move to another section keeps its claims; an item that combines carried items lists all their ids; a corrections or conflicts item also lists the ids of the carried items it corrects or disputes; a new item has claims []. Never invent claim ids and never write them in the text.
+Output format: items is one list of every item of the account, each tagged with its section: original_issue, customer_objective, customer_requests, open_issues, resolved_issues, key_facts, provided_by_customer, unverified, conflicts, corrections or missing_information (one item each for original_issue and customer_objective). Every item has every field; leave a field empty ("" or []) when its section doesn't use it. Sections use: id (issue id) in original_issue, open_issues and resolved_issues, whose issues stay empty; issues (the issue ids an item bears on) in the other sections except corrections; refs in every section except corrections, which cite only earlier_ref and later_ref; status in customer_requests only (resolved, open, superseded or unclear), kind in key_facts only (transaction_id, identifier, asset, amount, date, error, action_taken, outcome, correction or detail) and resolution_basis in resolved_issues only (customer_confirmed or agent_reported_done), each left "" in every other section; resolution_refs in resolved_issues; why in missing_information; earlier_ref and later_ref in corrections. List items of a section in the order the thread establishes them. claims: the claim ids (k1, k2, ...) of items in the account carried from earlier chunks, which shows each item with its own id. An item you keep, reword or move to another section keeps its claims; an item that combines carried items lists all their ids; a corrections or conflicts item also lists the ids of the carried items it corrects or disputes; a new item has claims []. Never invent claim ids and never write them in the text.
 
 Rules:
 - Every item cites the refs of the original comments it comes from (e.g. "c123"). Never invent refs.
@@ -91,11 +91,13 @@ has_open_issue is false only when open_issues is empty. If a detail of an issue 
 asset, amount or account) is unclear, say exactly what is unclear instead of choosing.
 - customer_objective: what the customer ultimately wants to achieve, which can differ from each request they make \
 along the way.
-- customer_requests: each distinct thing the customer asked for, in order, with label resolved, open, superseded \
-(the customer changed or dropped the ask) or unclear (whether it was met can't be established). Keep track of \
-changes in what the customer is asking about.
-- Resolution: an issue is resolved only when the ticket shows it: the customer confirms it (label \
-customer_confirmed), or a human agent reports the action done with its result (agent_reported_done). \
+- customer_requests: each distinct thing the customer asked for, in order, with status resolved, open, superseded \
+(the customer changed or dropped the ask) or unclear (whether it was met can't be established). issues lists the id \
+of every issue the request involves. A request is resolved only when every issue it involves is resolved: resolving \
+one of them doesn't resolve a request that involves others. Keep track of changes in what the customer is asking \
+about.
+- Resolution: an issue is resolved only when the ticket shows it: the customer confirms it \
+(resolution_basis customer_confirmed), or a human agent reports the action done with its result (agent_reported_done). \
 resolution_refs cite those entries. A proposed solution, advice, an agent's expectation ("it should arrive"), a \
 BridgeBot AI note or a note with a BridgeBot header does not resolve an issue. When resolution can't be established, \
 keep the issue open and say what is uncertain.
