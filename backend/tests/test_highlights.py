@@ -322,7 +322,8 @@ def test_summary_reads_the_ticket_as_written_and_states_facts(monkeypatch):
     assert "Do not assume, infer, guess or speculate" in systems[-1]
     assert "keep yours under 2300 characters" in systems[-1]
     assert "Leave out these sections entirely" in systems[-1] and "frustration" in systems[-1]
-    assert "unverified" not in summary_input["ticket_account"]
+    assert "unverified" in summary_input["ticket_account"]  # spec 069: included, labelled by verification
+    assert "account_checks" not in summary_input["ticket_account"]
 
 
 def test_very_long_threads_are_summarized_from_the_account(monkeypatch):
