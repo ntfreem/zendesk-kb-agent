@@ -68,8 +68,10 @@ class TicketAnalysisAgent:
             # Spec 069: the model's classified list becomes the account structure; then it is checked and completed
             # in code, and after a later chunk nothing carried is lost by accident.
             data, conversion = model_format.to_account(out["data"])
-            data, chunk_changes = (account.preserve(carried, data, valid) if carried is not None
-                                   else (data, []))
+            # Claim identity: carried claims are continued, changed or restored by id, never by shared comment.
+            data, chunk_changes = account.preserve(carried, data, valid)
+            conversion += [r for r in chunk_changes if r["outcome"] == "unknown_claim"]
+            chunk_changes = [r for r in chunk_changes if r["outcome"] != "unknown_claim"]
             carried, checks = account.check(data, comments, full)
             checks["conversion"] = conversion
             passes.append({"chunk": k, "of": len(chunks), "refs": chunk["refs"], "chars": len(chunk["text"]),
@@ -95,7 +97,7 @@ class TicketAnalysisAgent:
         # Spec 069: unverified claims included, labelled by their verification; the code's checks stay in debug.
         summary_input = {"subject": ticket.get("subject"), "status": ticket.get("status"),
                          **({"ticket_details": d} if (d := ticket_details(ticket)) else {}),
-                         "ticket_account": {k: v for k, v in understanding.items() if k != "account_checks"}}
+                         "ticket_account": account.summary_view(understanding)}
         # The ticket as written, so the summary states its facts first-hand; very long threads rely on the account.
         if thread and len(thread) <= prompts.SUMMARY_THREAD_MAX_CHARS:
             summary_input["ticket_thread"] = thread

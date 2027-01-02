@@ -72,7 +72,7 @@ every fact that changes the answer, especially corrections and important details
 Read the comments strictly in the order given. Each comment starts with its reference in brackets, e.g. [c123]. \
 {{chunk_note}}
 
-Output format: items is one list of every item of the account, each tagged with its section: original_issue, customer_objective, customer_requests, open_issues, resolved_issues, key_facts, provided_by_customer, unverified, conflicts, corrections or missing_information (one item each for original_issue and customer_objective). Every item has every field; leave a field empty ("" or []) when its section doesn't use it. Sections use: id (issue id) in original_issue, open_issues and resolved_issues, whose issues stay empty; issues (the issue ids an item bears on) in the other sections except corrections; refs in every section except corrections, which cite only earlier_ref and later_ref; label in customer_requests (its status), key_facts (its kind: transaction_id, identifier, asset, amount, date, error, action_taken, outcome, correction or detail) and resolved_issues (its resolution basis); resolution_refs in resolved_issues; why in missing_information; earlier_ref and later_ref in corrections. List items of a section in the order the thread establishes them.
+Output format: items is one list of every item of the account, each tagged with its section: original_issue, customer_objective, customer_requests, open_issues, resolved_issues, key_facts, provided_by_customer, unverified, conflicts, corrections or missing_information (one item each for original_issue and customer_objective). Every item has every field; leave a field empty ("" or []) when its section doesn't use it. Sections use: id (issue id) in original_issue, open_issues and resolved_issues, whose issues stay empty; issues (the issue ids an item bears on) in the other sections except corrections; refs in every section except corrections, which cite only earlier_ref and later_ref; label in customer_requests (its status), key_facts (its kind: transaction_id, identifier, asset, amount, date, error, action_taken, outcome, correction or detail) and resolved_issues (its resolution basis); resolution_refs in resolved_issues; why in missing_information; earlier_ref and later_ref in corrections. List items of a section in the order the thread establishes them. claims: the claim ids (k1, k2, ...) of items in the account carried from earlier chunks, which shows each item with its own id. An item you keep, reword or move to another section keeps its claims; an item that combines carried items lists all their ids; a corrections or conflicts item also lists the ids of the carried items it corrects or disputes; a new item has claims []. Never invent claim ids and never write them in the text.
 
 Rules:
 - Every item cites the refs of the original comments it comes from (e.g. "c123"). Never invent refs.
@@ -153,7 +153,8 @@ CHUNK_NOTE = ("The thread is long, so it is read in chronological chunks. This i
               "the account carried forward from the earlier chunks and the next comments. Return the complete "
               "updated account: keep every earlier item (with its original refs and ids), especially open issues, "
               "identifiers, corrections, conflicts and what the customer supplied, unless a later comment resolves, "
-              "corrects or supersedes it, and add what the new comments establish.")
+              "corrects or supersedes it, and add what the new comments establish. Keep each carried item's "
+              "claims, as the output format describes; change an item's status only on evidence about that item.")
 
 
 def understanding_user(subject: str, status: str, carried: dict | None, chunk_text: str,

@@ -324,6 +324,9 @@ def test_summary_reads_the_ticket_as_written_and_states_facts(monkeypatch):
     assert "Leave out these sections entirely" in systems[-1] and "frustration" in systems[-1]
     assert "unverified" in summary_input["ticket_account"]  # spec 069: included, labelled by verification
     assert "account_checks" not in summary_input["ticket_account"]
+    # Spec 069, claim identity: claim ids and earlier wording reach neither the summary nor the draft.
+    for u in users:
+        assert '"claim"' not in u and '"previous"' not in u
 
 
 def test_very_long_threads_are_summarized_from_the_account(monkeypatch):

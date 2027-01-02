@@ -56,7 +56,11 @@ def _report(acc, passes):
     return json.dumps({"passes": len(passes), "conversion": acc["account_checks"]["conversion"],
                        "sections": {s: len(acc[s]) if isinstance(acc[s], list) else bool(acc[s].get("text"))
                                     for s in model_format.SECTIONS},
-                       "checks": {k: len(v) for k, v in acc["account_checks"].items() if v}}, indent=1)
+                       "checks": {k: len(v) for k, v in acc["account_checks"].items() if v},
+                       "chunk_outcomes": [(r["claim"], r["part"], r["outcome"], r.get("reason", ""))
+                                          for r in acc["account_checks"]["chunks"]],
+                       "links_per_pass": [sum(len(i.get("claims") or []) for i in p["output"]["items"])
+                                          for p in passes]}, indent=1)
 
 
 def _assert_account(acc, passes):
@@ -87,4 +91,9 @@ def test_exact_schema_across_chunks():
     assert len(passes) >= 2
     carried = passes[1]["user"].split("(JSON):\n", 1)[1].split("\n\n<ticket_comments>")[0]
     assert json.loads(carried)["items"]  # the carried account is in the model's format
+    assert all(i["claims"] for i in json.loads(carried)["items"])  # each carried item shows its claim id
     _assert_account(acc, passes)
+    # Claim identity: every item ends with an id, and later passes link the carried claims.
+    assert all(i.get("claim") for s in model_format.SECTIONS for i in
+               ([acc[s]] if s in model_format.SINGLES else acc[s]) if i.get("text") or i.get("refs"))
+    assert all(sum(len(i.get("claims") or []) for i in p["output"]["items"]) for p in passes[1:])

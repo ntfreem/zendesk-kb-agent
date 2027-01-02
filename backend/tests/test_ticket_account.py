@@ -246,6 +246,8 @@ CHUNK_TICKET = ticket(
 
 
 def _pass_outputs():
+    """Three scripted passes. After pass 1 the claim ids are r1 k1, i1 k2, f1 k3, the colour correction k4; pass 2
+    adds r2 k5 and f3 k6."""
     i1 = issue("i1", "Order ORD12345678 not delivered", ["c1"])
     f1 = fact("Tracking TRK99887766", ["c2"], said_by="agent", kind="identifier")
     k1 = {"text": "Colour blue, not red", "earlier_ref": "c1", "later_ref": "c3"}
@@ -254,13 +256,14 @@ def _pass_outputs():
                 current_issue={"text": i1["text"], "refs": ["c1"], "has_open_issue": True})
     f3 = fact("Size S requested", ["c4"])
     r2 = {**item("Change size to S", ["c4"]), "status": "open"}
-    p2 = output(customer_requests=[r1, r2], key_facts=[f3],  # loses i1, f1 and k1
+    p2 = output(customer_requests=[{**r1, "claims": ["k1"]}, r2], key_facts=[f3],  # loses i1, f1 and k1
                 current_issue={"text": "Change size", "refs": ["c4"], "has_open_issue": True})
     resolved = {**issue("i1", "Order delivered", ["c1", "c6"]), "resolution_basis": "customer_confirmed",
-                "resolution_refs": ["c6"]}
-    p3 = output(resolved_issues=[resolved], key_facts=[f1],  # loses k1 again; drops f3 legitimately
-                corrections=[{"text": "Size L, not S", "earlier_ref": "c4", "later_ref": "c6"}],
-                customer_requests=[{**r1, "status": "resolved", "refs": ["c1", "c6"]}, {**r2, "status": "superseded"}],
+                "resolution_refs": ["c6"], "claims": ["k2"]}
+    p3 = output(resolved_issues=[resolved], key_facts=[{**f1, "claims": ["k3"]}],  # loses the colour correction again
+                corrections=[{"text": "Size L, not S", "earlier_ref": "c4", "later_ref": "c6", "claims": ["k6"]}],
+                customer_requests=[{**r1, "status": "resolved", "refs": ["c1", "c6"], "claims": ["k1"]},
+                                   {**r2, "status": "superseded", "refs": ["c4", "c6"], "claims": ["k5"]}],
                 current_issue={"text": "", "refs": [], "has_open_issue": False})
     return [p1, p2, p3]
 
@@ -283,21 +286,26 @@ def test_at10_chunk_preservation():
     llm = ScriptedLLM(_pass_outputs())
     acc, passes, _, _ = _build(llm, CHUNK_TICKET, 700)
     assert [p["refs"] for p in passes] == [["c1", "c2", "c3"], ["c4", "c5"], ["c6"]]
-    assert passes[1]["chunk_changes"] and all(r["outcome"] == "lost" for r in passes[1]["chunk_changes"])
-    assert {r["part"] for r in passes[1]["chunk_changes"]} == {"open_issues", "key_facts", "corrections"}
-    third = {(r["part"], r["outcome"]) for r in passes[2]["chunk_changes"]}
-    assert ("corrections", "lost") in third and ("key_facts", "changed") in third  # f3: corrected by c6
-    moved = next(r for r in passes[2]["chunk_changes"] if r["part"] == "open_issues")
-    assert moved["restored_as"] == "key_facts" and "ORD12345678" in moved["reason"]  # resolved, number dropped
+    second = passes[1]["chunk_changes"]
+    assert {(r["part"], r["claim"], r["outcome"]) for r in second} == {
+        ("open_issues", "k2", "lost"), ("key_facts", "k3", "lost"), ("corrections", "k4", "lost")}
+    third = {(r["claim"], r["outcome"]) for r in passes[2]["chunk_changes"]}
+    assert ("k4", "lost") in third and ("k6", "changed") in third  # f3: corrected by the Size L correction
+    moved = next(r for r in passes[2]["chunk_changes"] if r.get("restored_as"))
+    assert moved["claim"] == "k2" and "ORD12345678" in moved["reason"]  # resolved, number dropped
     assert any(f.get("restored") and "ORD12345678" in f["fact"] for f in acc["key_facts"])
     assert [c["text"] for c in acc["corrections"]] == ["Size L, not S", "Colour blue, not red"]
-    assert acc["corrections"][1]["restored"] is True
+    assert acc["corrections"][1]["restored"] is True and acc["corrections"][1]["claim"] == "k4"
     assert "TRK99887766" in json.dumps(acc["key_facts"])
     assert [i["id"] for i in acc["resolved_issues"]] == ["i1"] and not acc["open_issues"]
-    assert all(f["fact"] != "Size S requested" for f in acc["key_facts"])  # legitimately superseded, not restored
+    assert acc["resolved_issues"][0]["claim"] == "k2"
+    assert all(f["fact"] != "Size S requested" for f in acc["key_facts"])  # legitimately corrected, not restored
+    assert acc["corrections"][0]["previous"][0]["text"] == "Size S requested"  # but recoverable (A1)
     assert acc["account_checks"]["chunks"] == passes[1]["chunk_changes"] + passes[2]["chunk_changes"]
     carried = llm.users[1].split("(JSON):\n", 1)[1].split("\n\n<ticket_comments>")[0]
     assert '"sources"' not in carried and "account_checks" not in carried  # the model sees its own shape
+    items = json.loads(carried)["items"]  # each carried item shows its own claim id
+    assert [i["claims"] for i in items] == [["k1"], ["k2"], ["k3"], ["k4"]]
 
 
 # ── AT11: non-Latin text ──
