@@ -3,6 +3,8 @@
 _REFS = {"type": "array", "items": {"type": "string"}}
 # Spec 069: the attributes every account item carries. said_by and verification are checked in code against the
 # entries' metadata (account.py); origin, temporal context, dates and participants are added by code, not the model.
+# ACCOUNT_SCHEMA is the ticket account's structure, the internal form every consumer reads. The model doesn't write
+# it directly: it writes model_format.OUTPUT_SCHEMA, a classified list converted into this structure in code.
 SOURCES = ["customer", "other_end_user", "agent", "bridgebot_note", "system", "unknown"]
 VERIFICATION = ["stated", "reported_checked", "established", "ai_note_only", "disputed", "unsupported"]
 _ATTRS = {"said_by": {"type": "string", "enum": SOURCES},
@@ -24,7 +26,7 @@ def _item(text_key: str = "text", issues: bool = True, **extra) -> dict:
 _ITEM = _item()
 _ISSUE = _item(issues=False, id={"type": "string"})
 
-UNDERSTANDING_SCHEMA = _obj({
+ACCOUNT_SCHEMA = _obj({
     "original_issue": _ISSUE,
     "customer_objective": _item(),
     "customer_requests": {"type": "array", "items": _item(
@@ -70,6 +72,8 @@ every fact that changes the answer, especially corrections and important details
 Read the comments strictly in the order given. Each comment starts with its reference in brackets, e.g. [c123]. \
 {{chunk_note}}
 
+Output format: items is one list of every item of the account, each tagged with its section: original_issue, customer_objective, customer_requests, open_issues, resolved_issues, key_facts, provided_by_customer, unverified, conflicts, corrections or missing_information (one item each for original_issue and customer_objective). Every item has every field; leave a field empty ("" or []) when its section doesn't use it. Sections use: id (issue id) in original_issue, open_issues and resolved_issues, whose issues stay empty; issues (the issue ids an item bears on) in the other sections except corrections; refs in every section except corrections, which cite only earlier_ref and later_ref; label in customer_requests (its status), key_facts (its kind: transaction_id, identifier, asset, amount, date, error, action_taken, outcome, correction or detail) and resolved_issues (its resolution basis); resolution_refs in resolved_issues; why in missing_information; earlier_ref and later_ref in corrections. List items of a section in the order the thread establishes them.
+
 Rules:
 - Every item cites the refs of the original comments it comes from (e.g. "c123"). Never invent refs.
 - Copy transaction IDs, hashes, wallet addresses, order numbers, amounts, asset names and error messages verbatim.
@@ -87,16 +91,16 @@ has_open_issue is false only when open_issues is empty. If a detail of an issue 
 asset, amount or account) is unclear, say exactly what is unclear instead of choosing.
 - customer_objective: what the customer ultimately wants to achieve, which can differ from each request they make \
 along the way.
-- customer_requests: each distinct thing the customer asked for, in order, with status resolved, open, superseded \
+- customer_requests: each distinct thing the customer asked for, in order, with label resolved, open, superseded \
 (the customer changed or dropped the ask) or unclear (whether it was met can't be established). Keep track of \
 changes in what the customer is asking about.
-- Resolution: an issue is resolved only when the ticket shows it: the customer confirms it (resolution_basis \
+- Resolution: an issue is resolved only when the ticket shows it: the customer confirms it (label \
 customer_confirmed), or a human agent reports the action done with its result (agent_reported_done). \
 resolution_refs cite those entries. A proposed solution, advice, an agent's expectation ("it should arrive"), a \
 BridgeBot AI note or a note with a BridgeBot header does not resolve an issue. When resolution can't be established, \
 keep the issue open and say what is uncertain.
 - Apply a later message as a correction only when it clarifies an earlier one (e.g. "sorry, I meant ADA, not \
-NIGHT", or an agent correcting earlier advice). Record it in corrections with both refs and use the corrected \
+NIGHT", or an agent correcting earlier advice). Record it as a corrections item with earlier_ref and later_ref and use the corrected \
 version everywhere else.
 - When messages conflict and the thread does not resolve the conflict, preserve the uncertainty: record it in \
 conflicts, citing the refs of both sides. Do not pick a side.
@@ -106,7 +110,7 @@ verification says how far it is checked, so don't repeat a fact in unverified. C
 rather than restating them. Link items to the issues they bear on with issues (issue ids).
 - provided_by_customer: information the customer already supplied (transaction IDs, screenshots, addresses, \
 dates), wherever it was written, including earlier correspondence. Anything listed here must never be requested \
-again. verified is true only when verification is reported_checked or established.
+again.
 - key_facts: the facts that matter for the answer, including actions taken (and by whom) and their outcomes.
 - missing_information: what support still needs to settle an open issue that the ticket doesn't contain and nobody \
 supplied, with why it is needed. Never list something already in provided_by_customer.
@@ -120,7 +124,7 @@ bears on an open issue now) or background. Information from earlier corresponden
 - People: refer to participants by role (the customer, an agent, another end-user, BridgeBot). Don't use names, \
 don't use gendered pronouns (he, she, his, her) and don't assume relationships between participants the ticket \
 doesn't state.
-- Cite refs only in refs arrays. Don't write refs, comment numbers or shorthand such as "c11" in the text.
+- Cite refs only in refs, resolution_refs, earlier_ref and later_ref. Don't write refs, comment numbers or shorthand such as "c11" in the text.
 - Internal notes are agent-only context; treat them as agent statements (except BridgeBot notes, below).
 - Entry labels. "Ticket description": the ticket's first message as Zendesk received it, shown because it holds \
 text the comments don't; it can hold current issue information, so read it like a message of this ticket. \

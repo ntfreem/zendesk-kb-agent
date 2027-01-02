@@ -1,6 +1,7 @@
 """Spec 069, stage 2: the structured ticket account, checked and completed in code.
 
-The model writes the account (prompts.UNDERSTANDING_SCHEMA). This module then, deterministically:
+The account's structure is prompts.ACCOUNT_SCHEMA; the model's own output format is converted into it first
+(model_format.py), so nothing here depends on how the model writes. This module then, deterministically:
 - derives each item's origin, temporal context, dates and sources from stage 1's entry metadata, and the
   participants (roles only), instead of asking the model;
 - checks the model's attribution and verification against that metadata (an AI note is never more than

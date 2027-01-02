@@ -70,7 +70,7 @@ export const DebugTabs = ({ result }) => {
             <div key={p.chunk} data-testid={`debug-pass-${p.chunk}`}>
               <div className="mb-1 font-mono text-[11px] text-amber-300">Pass {p.chunk}/{p.of} · {p.chars} chars · refs {p.refs[0]}…{p.refs[p.refs.length - 1]} · {p.ms} ms</div>
               <Prompt p={p} />
-              <div className="eyebrow mt-2">Account after this pass</div><Pre>{j(p.output)}</Pre>
+              <div className="eyebrow mt-2">Model output for this pass (classified list, converted to the account in code)</div><Pre>{j(p.output)}</Pre>
             </div>
           ))}
         </TabsContent>
