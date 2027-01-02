@@ -6,7 +6,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-from . import account, guard, highlights, onchain, prompts
+from . import account, guard, highlights, model_format, onchain, prompts
 from .samples import SAMPLE_KB
 from .config import AgentConfig
 from .kb import GROUP_LABELS, KB_DRAFT_GROUPS, KnowledgeBase
@@ -59,15 +59,19 @@ class TicketAnalysisAgent:
             note = prompts.FIRST_CHUNK_NOTE if len(chunks) == 1 else prompts.CHUNK_NOTE.format(k=k, n=len(chunks))
             system = prompts.UNDERSTANDING_SYSTEM.replace("{chunk_note}", note)
             user = prompts.understanding_user(ticket.get("subject"), ticket.get("status"),
-                                              account.model_view(carried) if carried is not None else None,
+                                              model_format.from_account(account.model_view(carried))
+                                              if carried is not None else None,
                                               chunk["text"],
                                               ticket_details(ticket))
             started = time.monotonic()
-            out = await llm.complete(model, system, user, prompts.UNDERSTANDING_SCHEMA)
-            # Spec 069: checked and completed in code; after a later chunk, nothing carried is lost by accident.
-            data, chunk_changes = (account.preserve(carried, out["data"], valid) if carried is not None
-                                   else (out["data"], []))
+            out = await llm.complete(model, system, user, model_format.OUTPUT_SCHEMA)
+            # Spec 069: the model's classified list becomes the account structure; then it is checked and completed
+            # in code, and after a later chunk nothing carried is lost by accident.
+            data, conversion = model_format.to_account(out["data"])
+            data, chunk_changes = (account.preserve(carried, data, valid) if carried is not None
+                                   else (data, []))
             carried, checks = account.check(data, comments, full)
+            checks["conversion"] = conversion
             passes.append({"chunk": k, "of": len(chunks), "refs": chunk["refs"], "chars": len(chunk["text"]),
                            "system": system, "user": user, "output": out["data"], "checks": checks,
                            "chunk_changes": chunk_changes, "usage": out["usage"],
@@ -75,6 +79,8 @@ class TicketAnalysisAgent:
         if carried is None:
             carried, _ = account.check({}, comments, full)
         carried["account_checks"] = {**passes[-1]["checks"],
+                                     "conversion": [{**r, "chunk": p["chunk"]} for p in passes
+                                                    for r in p["checks"]["conversion"]],
                                      "chunks": [r for p in passes for r in p["chunk_changes"]]} if passes \
             else {}
         return carried, passes, full, comments

@@ -36,7 +36,7 @@ const checkLabels = {
   invalid_refs: "Invalid references", pseudo_refs: "References written in text", identifiers: "Identifiers not in the ticket",
   attribution: "Attribution corrected", verification: "Verification corrected", resolution: "Resolution not supported",
   consistency: "Open-issue consistency", issue_links: "Issue links", merged: "Duplicates merged",
-  gendered_language: "Gendered language", chunks: "Changes between chunks",
+  gendered_language: "Gendered language", chunks: "Changes between chunks", conversion: "Model output not placed as given",
 };
 
 export const Understanding = ({ u, onJump }) => {
